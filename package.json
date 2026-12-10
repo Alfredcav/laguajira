@@ -1,0 +1,14 @@
+{
+  "name": "la-guajira-tpv",
+  "version": "1.0.0",
+  "description": "TPV local offline con gestión de artículos, cesta de compra, registro en disco y generación de tickets PDF.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build:ui": "npm --prefix admin-dashboard run build",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "pdfkit": "^0.15.2"
+  }
+}

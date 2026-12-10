@@ -1,0 +1,32 @@
+# Dependencias Node.js
+node_modules/
+admin-dashboard/node_modules/
+
+# Datos reales del negocio (ventas, usuarios, inventario, turnos, configuración, imágenes y tickets PDF)
+datos/
+*.csv
+!test/**
+*.pdf
+
+# Archivos de entorno y credenciales
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# Salidas de compilación (frontend build) y caché
+public/
+admin-dashboard/dist/
+admin-dashboard/.vite/
+.vite/
+
+# Archivos temporales, logs y sistema operativo
+*.tmp
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store
+Thumbs.db
+desktop.ini
