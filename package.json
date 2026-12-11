@@ -3,9 +3,14 @@
   "version": "1.0.0",
   "description": "TPV local offline con gestión de artículos, cesta de compra, registro en disco y generación de tickets PDF.",
   "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
-    "build:ui": "npm --prefix admin-dashboard run build",
+    "build": "node scripts/build-ui.js",
+    "build:ui": "node scripts/build-ui.js",
+    "postinstall": "node scripts/build-ui.js",
     "test": "node --test"
   },
   "dependencies": {

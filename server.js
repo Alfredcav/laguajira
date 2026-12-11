@@ -10,7 +10,18 @@ const { generateSalePdf } = require('./lib/pdf');
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const LEGACY_DIST_DIR = path.join(__dirname, 'admin-dashboard', 'dist');
 const MAX_JSON_BYTES = 15 * 1024 * 1024; // 15 MB (soporta imágenes base64)
+
+function resolveFrontendDir() {
+  if (fs.existsSync(path.join(PUBLIC_DIR, 'index.html'))) {
+    return PUBLIC_DIR;
+  }
+  if (fs.existsSync(path.join(LEGACY_DIST_DIR, 'index.html'))) {
+    return LEGACY_DIST_DIR;
+  }
+  return PUBLIC_DIR;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -355,6 +366,15 @@ async function createRecountSaleIfNeeded({
 async function handleApi(req, res, urlObj, sessions) {
   const method = req.method;
   const pathname = urlObj.pathname;
+
+  if (method === 'GET' && pathname === '/api/health') {
+    const frontendDir = resolveFrontendDir();
+    return sendJson(res, 200, {
+      ok: true,
+      uiReady: fs.existsSync(path.join(frontendDir, 'index.html'))
+    });
+  }
+
   const sessionInfo = getSessionUser(req, sessions);
   const currentUser = sessionInfo ? sessionInfo.user : null;
 
@@ -936,13 +956,67 @@ async function handleApi(req, res, urlObj, sessions) {
   return sendError(res, 404, 'Ruta API no encontrada.');
 }
 
+function serveFrontendRequest(req, res, pathname) {
+  const frontendDir = resolveFrontendDir();
+  const indexPath = path.join(frontendDir, 'index.html');
+  if (!fs.existsSync(indexPath)) {
+    sendError(
+      res,
+      503,
+      'Interfaz no compilada (falta public/index.html). Ejecuta "npm run build" o "npm run build:ui".'
+    );
+    return;
+  }
+
+  if (pathname === '/' || pathname === '') {
+    safeServeFile(res, frontendDir, 'index.html');
+    return;
+  }
+
+  let cleanRel;
+  try {
+    cleanRel = decodeURIComponent(pathname).replace(/^\/+/, '');
+  } catch {
+    sendError(res, 400, 'Ruta no válida');
+    return;
+  }
+  const resolved = path.resolve(frontendDir, cleanRel);
+  const insideDir =
+    resolved.startsWith(path.resolve(frontendDir) + path.sep) ||
+    resolved === path.resolve(frontendDir);
+
+  if (!insideDir) {
+    sendError(res, 403, 'Acceso denegado');
+    return;
+  }
+
+  if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) {
+    safeServeFile(res, frontendDir, cleanRel);
+    return;
+  }
+
+  // Fallback SPA para rutas de cliente sin extensión (ej. /login, /tpv)
+  const method = req.method || 'GET';
+  if ((method === 'GET' || method === 'HEAD') && !path.extname(pathname) && !pathname.startsWith('/assets/')) {
+    safeServeFile(res, frontendDir, 'index.html');
+    return;
+  }
+
+  sendError(res, 404, 'Archivo no encontrado');
+}
+
 function createServer() {
   storage.ensureDirs();
   const sessions = new Map();
 
   return http.createServer(async (req, res) => {
     try {
-      const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+      let urlObj;
+      try {
+        urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+      } catch {
+        urlObj = new URL(req.url, 'http://localhost');
+      }
       const pathname = urlObj.pathname;
 
       if (pathname.startsWith('/api/')) {
@@ -963,8 +1037,7 @@ function createServer() {
         return;
       }
 
-      const relStatic = pathname === '/' ? 'index.html' : pathname.slice(1);
-      safeServeFile(res, PUBLIC_DIR, relStatic);
+      serveFrontendRequest(req, res, pathname);
     } catch (err) {
       console.error('Error en petición:', err);
       if (!res.headersSent) {
@@ -990,8 +1063,12 @@ if (require.main === module) {
     console.log(`  Carpeta de datos en disco: ${storage.DATA_DIR}`);
     console.log(`  Tickets PDF guardados en : ${storage.TICKETS_DIR}`);
     console.log(`  Imágenes guardadas en    : ${storage.IMAGES_DIR}`);
+    console.log(`  Frontend servido desde   : ${resolveFrontendDir()}`);
     console.log('  Inicio de caja mínimo    : 0 CUP');
     console.log('==============================================');
+    if (!fs.existsSync(path.join(resolveFrontendDir(), 'index.html'))) {
+      console.warn('AVISO: No existe public/index.html. Ejecuta "npm run build" antes de abrir el TPV.');
+    }
     console.log('');
   });
 }

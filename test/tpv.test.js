@@ -54,6 +54,20 @@ test('inicio sin sesión exige login, permite crear primer Administrador y usa C
   const jsRes = await fetch(`${baseUrl}${scriptMatch[1]}`);
   assert.equal(jsRes.status, 200);
 
+  // Healthcheck público para Render y fallback SPA para rutas sin extensión
+  const healthRes = await fetch(`${baseUrl}/api/health`);
+  assert.equal(healthRes.status, 200);
+  const healthData = await healthRes.json();
+  assert.equal(healthData.ok, true);
+  assert.equal(healthData.uiReady, true);
+
+  const spaRouteRes = await fetch(`${baseUrl}/login`);
+  assert.equal(spaRouteRes.status, 200);
+  assert.match(await spaRouteRes.text(), /<div id="root"><\/div>/);
+
+  const missingAssetRes = await fetch(`${baseUrl}/assets/inexistente-999.js`);
+  assert.equal(missingAssetRes.status, 404);
+
   // Sin sesión debe requerir setup y bloquear /api/config
   const statusRes = await fetch(`${baseUrl}/api/auth/status`);
   assert.equal(statusRes.status, 200);
