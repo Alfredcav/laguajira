@@ -4,8 +4,9 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 
+const db = require('./lib/db');
 const storage = require('./lib/storage');
-const { generateSalePdf } = require('./lib/pdf');
+const { generateSalePdf, generateShiftClosePdfBuffer } = require('./lib/pdf');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -68,13 +69,46 @@ function parseCookies(req) {
   return out;
 }
 
-function getSessionUser(req, sessions) {
+function isHttpsRequest(req) {
+  const override = String(process.env.COOKIE_SECURE || '').trim().toLowerCase();
+  if (override === 'true' || override === '1') return true;
+  if (override === 'false' || override === '0') return false;
+
+  if (req?.socket?.encrypted) return true;
+
+  const forwardedProto = req?.headers?.['x-forwarded-proto'];
+  if (forwardedProto) {
+    const rawProto = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+    const firstProto = String(rawProto).split(',')[0].trim().toLowerCase();
+    if (firstProto === 'https') return true;
+  }
+
+  return false;
+}
+
+function buildSessionCookie(token, req, { clear = false } = {}) {
+  const parts = [
+    `tpv_session=${clear ? '' : token}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/'
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  if (clear) {
+    parts.push('Max-Age=0');
+  }
+  return parts.join('; ');
+}
+
+async function getSessionUser(req, sessions) {
   const cookies = parseCookies(req);
   const token = cookies.tpv_session;
   if (!token) return null;
   const userId = sessions.get(token);
   if (!userId) return null;
-  const user = storage.getUserById(userId);
+  const user = await storage.getUserById(userId);
   if (!user || user.activo === false) {
     sessions.delete(token);
     return null;
@@ -85,6 +119,7 @@ function getSessionUser(req, sessions) {
 function isRoleAllowed(rol, method, pathname) {
   if (rol === 'Administrador') return true;
   if (rol === 'Almacenero') {
+    if (method === 'GET' && pathname === '/api/events') return true;
     if (method === 'GET' && pathname === '/api/info') return true;
     if (method === 'GET' && pathname === '/api/products') return true;
     if (method === 'GET' && pathname === '/api/inventory/movements') return true;
@@ -93,15 +128,320 @@ function isRoleAllowed(rol, method, pathname) {
     return false;
   }
   if (rol === 'Cajera') {
+    if (method === 'GET' && pathname === '/api/events') return true;
     if (method === 'GET' && pathname === '/api/info') return true;
     if (method === 'GET' && pathname === '/api/products') return true;
     if (method === 'GET' && pathname === '/api/categories') return true;
-    if (method === 'GET' && (pathname === '/api/shifts/status' || pathname === '/api/shifts/current-sales')) return true;
-    if (method === 'POST' && (pathname === '/api/shifts/start' || pathname === '/api/shifts/recount' || pathname === '/api/shifts/end')) return true;
+    if (method === 'GET' && (pathname === '/api/shifts/status' || pathname === '/api/shifts/current-sales' || pathname === '/api/shifts/requests' || pathname === '/api/shifts/close-requests')) return true;
+    if (method === 'POST' && (pathname === '/api/shifts/start' || pathname === '/api/shifts/recount' || pathname === '/api/shifts/end' || pathname === '/api/shifts/requests' || pathname === '/api/shifts/close-requests')) return true;
+    if (method === 'POST' && /^\/api\/shifts\/requests\/[^/]+\/(cancel|accept|reject-inventory)$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/api\/shifts\/close-requests\/[^/]+\/cancel$/.test(pathname)) return true;
     if (method === 'POST' && pathname === '/api/sales') return true;
     return false;
   }
   return false;
+}
+
+function shapeShiftStateForUser(state, user) {
+  const safeState = state || {
+    activeShift: null,
+    history: [],
+    requests: [],
+    pendingRequests: [],
+    closeRequests: [],
+    pendingCloseRequests: []
+  };
+  const allRequests = Array.isArray(safeState.requests) ? safeState.requests : [];
+  const allCloseRequests = Array.isArray(safeState.closeRequests) ? safeState.closeRequests : [];
+  const activeShift = safeState.activeShift || null;
+
+  if (user?.rol === 'Cajera') {
+    const ownRequests = allRequests.filter((r) => r.userId === user.id);
+    const activeRequest =
+      ownRequests.find((r) => r.estado === 'approved' || r.estado === 'pending') || null;
+    const ownCloseRequests = allCloseRequests.filter((r) => r.userId === user.id);
+    const activeCloseRequest =
+      (activeShift
+        ? ownCloseRequests.find((r) => r.turnoId === activeShift.id && r.estado === 'pending')
+        : null) || null;
+    const latestCloseRequest =
+      (activeShift
+        ? ownCloseRequests.find((r) => r.turnoId === activeShift.id)
+        : ownCloseRequests[0]) || null;
+
+    return {
+      activeShift,
+      history: safeState.history || [],
+      requests: ownRequests,
+      pendingRequests: ownRequests.filter((r) => r.estado === 'pending'),
+      activeRequest,
+      latestRequest: ownRequests[0] || null,
+      closeRequests: ownCloseRequests,
+      pendingCloseRequests: ownCloseRequests.filter((r) => r.estado === 'pending'),
+      activeCloseRequest,
+      latestCloseRequest
+    };
+  }
+  const pendingRequests = allRequests.filter((r) => r.estado === 'pending');
+  const pendingCloseRequests = allCloseRequests.filter((r) => r.estado === 'pending');
+  return {
+    activeShift,
+    history: safeState.history || [],
+    requests: allRequests,
+    pendingRequests,
+    activeRequest: allRequests.find((r) => r.estado === 'approved') || null,
+    latestRequest: allRequests[0] || null,
+    closeRequests: allCloseRequests,
+    pendingCloseRequests,
+    activeCloseRequest: pendingCloseRequests[0] || null,
+    latestCloseRequest: allCloseRequests[0] || null
+  };
+}
+
+const ALLOWED_SSE_EVENTS = new Set([
+  'products:changed',
+  'sales:changed',
+  'inventory:changed',
+  'shift:changed',
+  'categories:changed',
+  'system:status'
+]);
+
+function createSseHub() {
+  const clients = new Set();
+
+  function addClient(req, res, { userId, rol, token, currentDbStatus = null }) {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    res.flushHeaders?.();
+
+    const heartbeatMs = Math.max(100, Number(process.env.SSE_HEARTBEAT_MS) || 25000);
+    let closed = false;
+    let heartbeatTimer = null;
+
+    const cleanup = (endResponse = false) => {
+      if (closed) return;
+      closed = true;
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      clients.delete(entry);
+      if (endResponse && !res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // Ignorar errores al cerrar un stream ya cerrado
+        }
+      }
+    };
+
+    const entry = {
+      res,
+      userId,
+      rol,
+      token,
+      cleanup
+    };
+    clients.add(entry);
+
+    const writeSafe = (chunk) => {
+      if (closed || res.writableEnded || res.destroyed) {
+        cleanup(false);
+        return false;
+      }
+      try {
+        res.write(chunk);
+        return true;
+      } catch {
+        cleanup(false);
+        return false;
+      }
+    };
+
+    const dbConnected =
+      currentDbStatus && typeof currentDbStatus.connected === 'boolean'
+        ? currentDbStatus.connected
+        : null;
+    const initialStatus = dbConnected === false ? 'degraded' : 'online';
+
+    // Configurar reconexión automática del navegador y confirmación inicial sin datos sensibles
+    writeSafe('retry: 3000\n');
+    writeSafe(
+      `event: connected\ndata: ${JSON.stringify({
+        ok: true,
+        ts: new Date().toISOString(),
+        dbConnected,
+        status: initialStatus
+      })}\n\n`
+    );
+
+    // Si PostgreSQL ya se encuentra degradado al conectarse el equipo, notificarle únicamente a ese cliente
+    if (dbConnected === false) {
+      writeSafe(
+        `event: system:status\ndata: ${JSON.stringify({
+          type: 'system:status',
+          dbConnected: false,
+          status: 'degraded',
+          timestamp: currentDbStatus.lastErrorAt || new Date().toISOString()
+        })}\n\n`
+      );
+    }
+
+    heartbeatTimer = setInterval(() => {
+      writeSafe(`: heartbeat ${Date.now()}\n\n`);
+    }, heartbeatMs);
+    heartbeatTimer.unref?.();
+
+    req.on('close', () => cleanup(false));
+    req.on('error', () => cleanup(false));
+    res.on('close', () => cleanup(false));
+    res.on('error', () => cleanup(false));
+  }
+
+  function broadcast(eventName, payload = {}) {
+    if (!ALLOWED_SSE_EVENTS.has(eventName) || clients.size === 0) return;
+    const safePayload =
+      eventName === 'system:status'
+        ? {
+            type: 'system:status',
+            dbConnected: Boolean(payload.dbConnected),
+            status: payload.dbConnected ? 'online' : 'degraded',
+            timestamp: String(payload.timestamp || new Date().toISOString())
+          }
+        : {
+            type: eventName,
+            ts: new Date().toISOString(),
+            action: String(payload.action || 'updated'),
+            ...(payload.id ? { id: String(payload.id) } : {})
+          };
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(safePayload)}\n\n`;
+    for (const client of Array.from(clients)) {
+      if (client.res.writableEnded || client.res.destroyed) {
+        client.cleanup(false);
+        continue;
+      }
+      try {
+        client.res.write(frame);
+      } catch {
+        client.cleanup(false);
+      }
+    }
+  }
+
+  function closeForToken(token) {
+    if (!token) return;
+    for (const client of Array.from(clients)) {
+      if (client.token === token) {
+        client.cleanup(true);
+      }
+    }
+  }
+
+  function closeAll() {
+    for (const client of Array.from(clients)) {
+      client.cleanup(true);
+    }
+  }
+
+  return {
+    addClient,
+    broadcast,
+    closeForToken,
+    closeAll,
+    getClientCount: () => clients.size
+  };
+}
+
+function createDbHealthMonitor({ sseHub, intervalMs } = {}) {
+  const rawInterval =
+    intervalMs !== undefined
+      ? intervalMs
+      : process.env.DB_HEALTH_CHECK_INTERVAL_MS !== undefined
+        ? process.env.DB_HEALTH_CHECK_INTERVAL_MS
+        : 15000;
+  const parsedInterval = Number(rawInterval);
+
+  let lastPublishedConnected = db.getConnectionStatus().connected;
+  let timer = null;
+  let checking = false;
+  let stopped = false;
+
+  const publishIfChanged = (connStatus) => {
+    if (stopped || !connStatus) return false;
+    const nextConnected = connStatus.connected;
+    if (nextConnected === null || nextConnected === undefined) return false;
+
+    if (lastPublishedConnected === null) {
+      lastPublishedConnected = nextConnected;
+      if (nextConnected === false) {
+        sseHub?.broadcast('system:status', {
+          dbConnected: false,
+          timestamp: connStatus.lastErrorAt || new Date().toISOString()
+        });
+        return true;
+      }
+      return false;
+    }
+
+    if (nextConnected === lastPublishedConnected) return false;
+    lastPublishedConnected = nextConnected;
+    sseHub?.broadcast('system:status', {
+      dbConnected: nextConnected,
+      timestamp:
+        (nextConnected ? connStatus.lastConnectedAt : connStatus.lastErrorAt) ||
+        new Date().toISOString()
+    });
+    return true;
+  };
+
+  const unsubscribe = db.onConnectionStatusChange((snapshot) => {
+    publishIfChanged(snapshot);
+  });
+
+  const checkOnce = async () => {
+    if (stopped || checking) return db.getConnectionStatus();
+    checking = true;
+    try {
+      const status = await db.recoverConnection();
+      publishIfChanged(status);
+      return status;
+    } finally {
+      checking = false;
+    }
+  };
+
+  if (Number.isFinite(parsedInterval) && parsedInterval > 0) {
+    const effectiveMs = Math.max(50, parsedInterval);
+    timer = setInterval(() => {
+      checkOnce().catch(() => {});
+    }, effectiveMs);
+    timer.unref?.();
+  }
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    unsubscribe();
+  };
+
+  return {
+    checkOnce,
+    publishIfChanged,
+    stop,
+    getLastPublishedConnected: () => lastPublishedConnected
+  };
 }
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -116,6 +456,56 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 
 function sendError(res, statusCode, message) {
   sendJson(res, statusCode, { error: message });
+}
+
+function sanitizeClientMessage(rawMessage) {
+  return String(rawMessage || 'Error interno del servidor.')
+    .replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[conexion-oculta]')
+    .replace(/password\s*=\s*[^\s;]+/gi, 'password=***');
+}
+
+function sanitizeHealthError(err) {
+  if (!err) return null;
+  const classified = db.classifyPgError(err);
+  if (classified.isConnectionError || err?.code === 'DB_UNAVAILABLE') {
+    return 'PostgreSQL no está accesible en este momento.';
+  }
+  const msg = String(err.message || '');
+  if (/sasl|scram|password|authentication/i.test(msg)) {
+    return 'PostgreSQL rechazó la conexión por configuración o autenticación.';
+  }
+  return sanitizeClientMessage(msg) || 'PostgreSQL no disponible.';
+}
+
+function sendRouteError(res, err, fallbackStatus = 400) {
+  const classified = db.classifyPgError(err);
+  if (
+    err?.code === 'DB_UNAVAILABLE' ||
+    err?.statusCode === 503 ||
+    classified.isConnectionError ||
+    (!classified.isBusinessError && classified.isRetryableSafe)
+  ) {
+    const safeMsg =
+      err?.code === 'DB_UNAVAILABLE' && err.message
+        ? sanitizeClientMessage(err.message)
+        : 'La base de datos PostgreSQL no está disponible temporalmente. Intenta nuevamente en unos segundos.';
+    return sendJson(res, 503, {
+      error: safeMsg,
+      code: 'DB_UNAVAILABLE',
+      retryable: true
+    });
+  }
+
+  const status = Number.isInteger(err?.statusCode) ? err.statusCode : fallbackStatus;
+  if (err?.code === 'PRODUCT_VERSION_CONFLICT' || (status === 409 && err?.currentProduct)) {
+    return sendJson(res, 409, {
+      error: sanitizeClientMessage(err.message),
+      code: 'PRODUCT_VERSION_CONFLICT',
+      currentProduct: err.currentProduct || null
+    });
+  }
+
+  return sendError(res, status, sanitizeClientMessage(err?.message));
 }
 
 function readRequestBody(req, maxBytes = MAX_JSON_BYTES) {
@@ -209,7 +599,7 @@ function formatTicketStamp(date) {
   ].join('');
 }
 
-function parseSalePayload(body) {
+function parseSalePayload(body, req = null) {
   const rawItems = Array.isArray(body.items) ? body.items : [];
   if (rawItems.length === 0) {
     const err = new Error('La cesta está vacía. Añade al menos un artículo.');
@@ -263,177 +653,163 @@ function parseSalePayload(body) {
     cambio = storage.roundCurrency(recibido - total);
   }
 
+  const rawRequestId = body?.clientRequestId ?? req?.headers?.['idempotency-key'];
+  const clientRequestId =
+    rawRequestId !== undefined && rawRequestId !== null
+      ? String(rawRequestId).trim().slice(0, 128) || null
+      : null;
+
   return {
     items,
     total,
     metodoPago,
     efectivoRecibido,
     cambio,
-    notas: String(body.notas || '').trim()
+    notas: String(body.notas || '').trim(),
+    clientRequestId
   };
 }
 
-async function createAndPersistSale({
-  items,
-  metodoPago,
-  efectivoRecibido,
-  cambio,
-  notas,
-  currentUser,
-  activeShift,
-  extraFields = {}
-}) {
-  const total = items.reduce(
-    (sum, item) => storage.roundCurrency(sum + Number(item.subtotal || 0)),
-    0
-  );
-  const config = storage.getConfig();
-  const ticketSeq = config.nextTicketNumber || 1;
-  const paddedSeq = String(ticketSeq).padStart(4, '0');
-  const numeroTicket = `T-${paddedSeq}`;
-
-  storage.validateAndDeductSaleStock(items, numeroTicket, config, true);
-
-  const now = new Date();
-  const pdfFilename = `ticket-${paddedSeq}-${formatTicketStamp(now)}.pdf`;
-  const pdfPath = path.join(storage.TICKETS_DIR, pdfFilename);
-  const pdfUrl = `/tickets/${pdfFilename}`;
-
-  const sale = {
-    id: crypto.randomUUID(),
-    numeroTicket,
-    fecha: now.toISOString(),
-    items,
-    total,
-    metodoPago,
-    efectivoRecibido,
-    cambio,
-    notas: String(notas || '').trim(),
-    vendedor: `${currentUser.nombre} ${currentUser.apellido}`.trim() || currentUser.usuario,
-    turnoId: activeShift ? activeShift.id : null,
-    pdfArchivo: pdfFilename,
-    pdfUrl,
-    pdfPath,
-    ...extraFields
-  };
-
-  await generateSalePdf(sale, config, pdfPath);
-  storage.validateAndDeductSaleStock(items, numeroTicket, config, false);
-  storage.saveConfig({ nextTicketNumber: ticketSeq + 1 });
-  storage.appendSale(sale);
-
-  return {
-    sale,
-    pdfUrl,
-    pdfPath,
-    salesFilePath: storage.SALES_FILE,
-    salesCsvPath: storage.SALES_CSV_FILE
-  };
-}
-
-async function createRecountSaleIfNeeded({
-  saleItems,
-  metodoPago,
-  notas,
-  defaultNota,
-  currentUser,
-  activeShift,
-  extraFields
-}) {
-  if (!saleItems || saleItems.length === 0) return null;
-  const metodo = ['efectivo', 'tarjeta', 'transferencia', 'otro'].includes(metodoPago)
-    ? metodoPago
-    : 'efectivo';
-  const totalRecount = saleItems.reduce(
-    (sum, item) => storage.roundCurrency(sum + item.subtotal),
-    0
-  );
-  const notaExtra = String(notas || '').trim();
-  const notaFinal = notaExtra ? `${defaultNota} — ${notaExtra}` : defaultNota;
-
-  return createAndPersistSale({
-    items: saleItems,
-    metodoPago: metodo,
-    efectivoRecibido: metodo === 'efectivo' ? totalRecount : null,
-    cambio: metodo === 'efectivo' ? 0 : null,
-    notas: notaFinal,
-    currentUser,
-    activeShift,
-    extraFields
+function sendDownloadText(res, statusCode, content, contentType, downloadName) {
+  res.writeHead(statusCode, {
+    'Content-Type': contentType,
+    'Content-Disposition': `attachment; filename="${downloadName}"`,
+    'Cache-Control': 'no-store'
   });
+  res.end(content);
 }
 
-async function handleApi(req, res, urlObj, sessions) {
+async function handleApi(req, res, urlObj, sessions, sseHub) {
   const method = req.method;
   const pathname = urlObj.pathname;
 
   if (method === 'GET' && pathname === '/api/health') {
     const frontendDir = resolveFrontendDir();
-    return sendJson(res, 200, {
-      ok: true,
-      uiReady: fs.existsSync(path.join(frontendDir, 'index.html'))
-    });
+    const uiReady = fs.existsSync(path.join(frontendDir, 'index.html'));
+    const startedNs = process.hrtime.bigint();
+    try {
+      const dbInfo = await db.checkConnection();
+      const latencyMs = Number((Number(process.hrtime.bigint() - startedNs) / 1e6).toFixed(2));
+      const connStatus = db.getConnectionStatus();
+      return sendJson(res, 200, {
+        ok: true,
+        status: 'online',
+        db: 'postgresql',
+        dbConnected: true,
+        database: dbInfo.database,
+        latencyMs,
+        initialized: initStatus === 'ready',
+        initialization: {
+          status: initStatus,
+          ready: initStatus === 'ready',
+          error: initError
+        },
+        pool: connStatus.pool,
+        lastError: null,
+        timestamp: new Date().toISOString(),
+        uiReady
+      });
+    } catch (err) {
+      const latencyMs = Number((Number(process.hrtime.bigint() - startedNs) / 1e6).toFixed(2));
+      const connStatus = db.getConnectionStatus();
+      const classified = db.classifyPgError(err);
+      const lastErrSource = connStatus.lastError || err;
+      return sendJson(res, 503, {
+        ok: false,
+        status: 'degraded',
+        db: 'postgresql',
+        dbConnected: false,
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+        error: sanitizeHealthError(err),
+        latencyMs,
+        initialized: initStatus === 'ready',
+        initialization: {
+          status: initStatus,
+          ready: initStatus === 'ready',
+          error: initError
+        },
+        pool: connStatus.pool,
+        lastError: {
+          code: connStatus.lastError?.code || classified.code || 'DB_UNAVAILABLE',
+          category: connStatus.lastError?.category || classified.category,
+          timestamp: connStatus.lastError?.timestamp || new Date().toISOString(),
+          message: sanitizeHealthError(lastErrSource)
+        },
+        timestamp: new Date().toISOString(),
+        uiReady
+      });
+    }
   }
 
-  const sessionInfo = getSessionUser(req, sessions);
+  const sessionInfo = await getSessionUser(req, sessions);
   const currentUser = sessionInfo ? sessionInfo.user : null;
 
   // Autenticación
   if (method === 'GET' && pathname === '/api/auth/status') {
+    const [usersExist, rawShiftState] = await Promise.all([
+      storage.hasUsers(),
+      currentUser
+        ? storage.getShiftState()
+        : Promise.resolve({ activeShift: null, history: [], requests: [], pendingRequests: [] })
+    ]);
     return sendJson(res, 200, {
-      needsSetup: !storage.hasUsers(),
+      needsSetup: !usersExist,
       authenticated: Boolean(currentUser),
       user: currentUser,
-      shiftState: currentUser ? storage.getShiftState() : { activeShift: null, history: [] }
+      shiftState: currentUser ? shapeShiftStateForUser(rawShiftState, currentUser) : rawShiftState
     });
   }
 
   if (method === 'POST' && pathname === '/api/auth/bootstrap') {
-    if (storage.hasUsers()) {
+    if (await storage.hasUsers()) {
       return sendError(res, 403, 'Ya existen usuarios registrados. Inicia sesión.');
     }
     const body = await readJsonBody(req);
     try {
-      const created = storage.createUser({ ...body, rol: 'Administrador', activo: true });
+      const created = await storage.createUser({ ...body, rol: 'Administrador', activo: true });
       const token = crypto.randomBytes(24).toString('hex');
       sessions.set(token, created.id);
       return sendJson(
         res,
         201,
         { user: created },
-        { 'Set-Cookie': `tpv_session=${token}; HttpOnly; SameSite=Lax; Path=/` }
+        { 'Set-Cookie': buildSessionCookie(token, req) }
       );
     } catch (err) {
-      return sendError(res, 400, err.message);
+      return sendRouteError(res, err, 400);
     }
   }
 
   if (method === 'POST' && pathname === '/api/auth/login') {
     const body = await readJsonBody(req);
     try {
-      const user = storage.authenticateUser(body.usuario, body.contrasena);
+      const user = await storage.authenticateUser(body.usuario, body.contrasena);
       const token = crypto.randomBytes(24).toString('hex');
       sessions.set(token, user.id);
+      const rawShiftState = await storage.getShiftState();
+      const shiftState = shapeShiftStateForUser(rawShiftState, user);
       return sendJson(
         res,
         200,
-        { user, shiftState: storage.getShiftState() },
-        { 'Set-Cookie': `tpv_session=${token}; HttpOnly; SameSite=Lax; Path=/` }
+        { user, shiftState },
+        { 'Set-Cookie': buildSessionCookie(token, req) }
       );
     } catch (err) {
-      return sendError(res, 401, err.message);
+      return sendRouteError(res, err, 401);
     }
   }
 
   if (method === 'POST' && pathname === '/api/auth/logout') {
     if (sessionInfo?.token) {
       sessions.delete(sessionInfo.token);
+      sseHub?.closeForToken(sessionInfo.token);
     }
     return sendJson(
       res,
       200,
       { ok: true },
-      { 'Set-Cookie': 'tpv_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' }
+      { 'Set-Cookie': buildSessionCookie('', req, { clear: true }) }
     );
   }
 
@@ -445,22 +821,29 @@ async function handleApi(req, res, urlObj, sessions) {
     return sendError(res, 403, 'Tu rol no tiene permiso para realizar esta acción.');
   }
 
+  // Sincronización en tiempo real mediante Server-Sent Events (SSE)
+  if (method === 'GET' && pathname === '/api/events') {
+    sseHub?.addClient(req, res, {
+      userId: currentUser.id,
+      rol: currentUser.rol,
+      token: sessionInfo?.token || null,
+      currentDbStatus: db.getConnectionStatus()
+    });
+    return;
+  }
+
   // Info del sistema y rutas en disco
   if (method === 'GET' && pathname === '/api/info') {
-    const config = storage.getConfig();
+    const config = await storage.getConfig();
+    const dbCfg = db.getDbConfig();
     return sendJson(res, 200, {
+      storageEngine: 'postgresql',
+      database: dbCfg,
       config,
       networkUrls: getLocalNetworkUrls(PORT),
       paths: {
+        database: `${dbCfg.database} (${dbCfg.host}${dbCfg.port ? ':' + dbCfg.port : ''})`,
         dataDir: storage.DATA_DIR,
-        productsFile: storage.PRODUCTS_FILE,
-        categoriesFile: storage.CATEGORIES_FILE,
-        usersFile: storage.USERS_FILE,
-        shiftsFile: storage.SHIFTS_FILE,
-        salesFile: storage.SALES_FILE,
-        salesCsvFile: storage.SALES_CSV_FILE,
-        inventoryLogFile: storage.INVENTORY_LOG_FILE,
-        inventoryCsvFile: storage.INVENTORY_CSV_FILE,
         imagesDir: storage.IMAGES_DIR,
         ticketsDir: storage.TICKETS_DIR
       }
@@ -469,124 +852,327 @@ async function handleApi(req, res, urlObj, sessions) {
 
   // Configuración
   if (method === 'GET' && pathname === '/api/config') {
-    return sendJson(res, 200, storage.getConfig());
+    return sendJson(res, 200, await storage.getConfig());
   }
 
   if (method === 'PUT' && pathname === '/api/config') {
     const body = await readJsonBody(req);
-    const updated = storage.saveConfig(body);
+    const updated = await storage.saveConfig(body);
     return sendJson(res, 200, updated);
   }
 
   // Turnos de caja
   if (method === 'GET' && pathname === '/api/shifts/status') {
-    return sendJson(res, 200, storage.getShiftState());
+    const state = await storage.getShiftState();
+    return sendJson(res, 200, shapeShiftStateForUser(state, currentUser));
+  }
+
+  if (method === 'GET' && pathname === '/api/shifts/requests') {
+    const state = await storage.getShiftState();
+    const shaped = shapeShiftStateForUser(state, currentUser);
+    return sendJson(res, 200, {
+      requests: shaped.requests,
+      pendingRequests: shaped.pendingRequests,
+      activeRequest: shaped.activeRequest,
+      latestRequest: shaped.latestRequest,
+      activeShift: shaped.activeShift
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/shifts/requests') {
+    const body = await readJsonBody(req);
+    try {
+      const { request, created } = await storage.createShiftRequest(currentUser, {
+        notas: body.notas
+      });
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      if (created) {
+        sseHub?.broadcast('shift:changed', { action: 'request-created', id: request.id });
+      }
+      return sendJson(res, created ? 201 : 200, { request, created, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 409);
+    }
+  }
+
+  const approveReqMatch = pathname.match(/^\/api\/shifts\/requests\/([^/]+)\/(approve|assign-inventory)$/);
+  if (method === 'POST' && approveReqMatch) {
+    const reqId = decodeURIComponent(approveReqMatch[1]);
+    const body = await readJsonBody(req);
+    try {
+      const request = await storage.approveShiftRequest(reqId, currentUser, {
+        notas: body.notas,
+        inventarioItems: body.inventarioItems,
+        fondoInicial: body.fondoInicial
+      });
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'inventory-assigned', id: request.id });
+      return sendJson(res, 200, { request, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  const acceptInvMatch = pathname.match(/^\/api\/shifts\/requests\/([^/]+)\/accept$/);
+  if (method === 'POST' && acceptInvMatch) {
+    const reqId = decodeURIComponent(acceptInvMatch[1]);
+    try {
+      const result = await storage.acceptShiftRequestInventory(reqId, currentUser);
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'started', id: result.activeShift?.id });
+      if (result.stockAdjusted) {
+        sseHub?.broadcast('products:changed', { action: 'stock-updated' });
+        sseHub?.broadcast('inventory:changed', { action: 'shift-assignment' });
+      }
+      return sendJson(res, 200, {
+        activeShift: result.activeShift,
+        request: result.request,
+        stockAdjusted: result.stockAdjusted,
+        ...state
+      });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  const rejectInvMatch = pathname.match(/^\/api\/shifts\/requests\/([^/]+)\/reject-inventory$/);
+  if (method === 'POST' && rejectInvMatch) {
+    const reqId = decodeURIComponent(rejectInvMatch[1]);
+    const body = await readJsonBody(req);
+    try {
+      const request = await storage.rejectShiftRequestInventory(reqId, currentUser, {
+        motivo: body.motivo || body.notas
+      });
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'inventory-rejected', id: request.id });
+      return sendJson(res, 200, { request, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  const rejectReqMatch = pathname.match(/^\/api\/shifts\/requests\/([^/]+)\/reject$/);
+  if (method === 'POST' && rejectReqMatch) {
+    const reqId = decodeURIComponent(rejectReqMatch[1]);
+    const body = await readJsonBody(req);
+    try {
+      const request = await storage.rejectShiftRequest(reqId, currentUser, {
+        notas: body.notas
+      });
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'request-rejected', id: request.id });
+      return sendJson(res, 200, { request, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  const cancelReqMatch = pathname.match(/^\/api\/shifts\/requests\/([^/]+)\/cancel$/);
+  if (method === 'POST' && cancelReqMatch) {
+    const reqId = decodeURIComponent(cancelReqMatch[1]);
+    try {
+      const request = await storage.cancelShiftRequest(reqId, currentUser);
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'request-cancelled', id: request.id });
+      return sendJson(res, 200, { request, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  // Solicitudes de cierre de turno (cuadre de caja)
+  const closePdfMatch = pathname.match(/^\/api\/shifts\/close-requests\/([^/]+)\/pdf$/);
+  if (method === 'GET' && closePdfMatch) {
+    const reqId = decodeURIComponent(closePdfMatch[1]);
+    const closeRequest = await storage.getShiftCloseRequestById(reqId);
+    if (!closeRequest) {
+      return sendError(res, 404, 'Solicitud de cierre de turno no encontrada.');
+    }
+    const [config, products] = await Promise.all([storage.getConfig(), storage.getProducts()]);
+    const pdfBuffer = await generateShiftClosePdfBuffer(closeRequest, config, products);
+    const datePart = String(closeRequest.creadoEn || new Date().toISOString()).slice(0, 10);
+    const userPart = String(closeRequest.usuario || 'cajera')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'cajera';
+    const fileName = `cierre-caja-${datePart}-${userPart}.pdf`;
+    res.writeHead(200, {
+      'Content-Type': 'application/pdf',
+      'Content-Length': pdfBuffer.length,
+      'Content-Disposition': `inline; filename="${fileName}"`,
+      'Cache-Control': 'no-store'
+    });
+    res.end(pdfBuffer);
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/shifts/close-requests') {
+    const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+    return sendJson(res, 200, {
+      closeRequests: state.closeRequests,
+      pendingCloseRequests: state.pendingCloseRequests,
+      activeCloseRequest: state.activeCloseRequest,
+      latestCloseRequest: state.latestCloseRequest,
+      activeShift: state.activeShift
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/shifts/close-requests') {
+    const body = await readJsonBody(req);
+    try {
+      const closeRequest = await storage.createShiftCloseRequest(currentUser, {
+        dineroActual: body.dineroActual,
+        desgloseBilletes: body.desgloseBilletes,
+        notas: body.notas
+      });
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'close-request-created', id: closeRequest.id });
+      return sendJson(res, 201, { closeRequest, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  const approveCloseMatch = pathname.match(/^\/api\/shifts\/close-requests\/([^/]+)\/approve$/);
+  if (method === 'POST' && approveCloseMatch) {
+    const reqId = decodeURIComponent(approveCloseMatch[1]);
+    const body = await readJsonBody(req);
+    try {
+      const result = await storage.approveShiftCloseRequest(reqId, currentUser, {
+        notas: body.notas
+      });
+      const state = shapeShiftStateForUser(result, currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'ended', id: result.closedShift?.id });
+      return sendJson(res, 200, {
+        closedShift: result.closedShift,
+        closeRequest: result.closeRequest,
+        ...state
+      });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  const rejectCloseMatch = pathname.match(/^\/api\/shifts\/close-requests\/([^/]+)\/reject$/);
+  if (method === 'POST' && rejectCloseMatch) {
+    const reqId = decodeURIComponent(rejectCloseMatch[1]);
+    const body = await readJsonBody(req);
+    try {
+      const closeRequest = await storage.rejectShiftCloseRequest(reqId, currentUser, {
+        notas: body.notas
+      });
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'close-request-rejected', id: closeRequest.id });
+      return sendJson(res, 200, { closeRequest, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
+  }
+
+  const cancelCloseMatch = pathname.match(/^\/api\/shifts\/close-requests\/([^/]+)\/cancel$/);
+  if (method === 'POST' && cancelCloseMatch) {
+    const reqId = decodeURIComponent(cancelCloseMatch[1]);
+    try {
+      const closeRequest = await storage.cancelShiftCloseRequest(reqId, currentUser);
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'close-request-cancelled', id: closeRequest.id });
+      return sendJson(res, 200, { closeRequest, ...state });
+    } catch (err) {
+      return sendRouteError(res, err, 400);
+    }
   }
 
   if (method === 'GET' && pathname === '/api/shifts/current-sales') {
-    const shiftState = storage.getShiftState();
+    const shiftState = await storage.getShiftState();
     const active = shiftState.activeShift;
     if (!active || (currentUser.rol === 'Cajera' && active.userId !== currentUser.id)) {
       return sendJson(res, 200, { activeShift: null, sales: [] });
     }
-    const shiftSales = storage.getSales().filter((s) => s.turnoId === active.id);
+    const shiftSales = await storage.getSales(active.id);
     return sendJson(res, 200, { activeShift: active, sales: shiftSales });
   }
 
   if (method === 'POST' && pathname === '/api/shifts/start') {
     const body = await readJsonBody(req);
     try {
-      const shift = storage.startShift(currentUser, {
+      const shift = await storage.startShift(currentUser, {
         countedItems: body.countedItems,
         fondoInicial: body.fondoInicial,
         chequeoNotas: body.chequeoNotas
       });
-      return sendJson(res, 200, { activeShift: shift, ...storage.getShiftState() });
+      const state = shapeShiftStateForUser(await storage.getShiftState(), currentUser);
+      sseHub?.broadcast('shift:changed', { action: 'started', id: shift.id });
+      return sendJson(res, 200, { activeShift: shift, ...state });
     } catch (err) {
-      return sendError(res, err.statusCode || 409, err.message);
+      return sendRouteError(res, err, 409);
     }
   }
 
   if (method === 'POST' && pathname === '/api/shifts/recount') {
     const body = await readJsonBody(req);
     try {
-      const { active, saleItems, recountSummary } = storage.prepareShiftRecount(currentUser, {
-        reconteoItems: body.reconteoItems
-      });
-
-      const saleCreated = await createRecountSaleIfNeeded({
-        saleItems,
-        metodoPago: body.metodoPago,
-        notas: body.notas,
-        defaultNota: 'Venta generada por reconteo de inventario',
+      const result = await storage.recountShiftTransaction(
         currentUser,
-        activeShift: active,
-        extraFields: { esReconteoInventario: true }
-      });
-
-      const updatedShift = storage.recordRecountInActiveShift(
-        recountSummary,
-        saleCreated ? saleCreated.sale : null
+        {
+          reconteoItems: body.reconteoItems,
+          metodoPago: body.metodoPago,
+          notas: body.notas
+        },
+        generateSalePdf
       );
-
-      return sendJson(res, 200, {
-        activeShift: updatedShift,
-        recountSummary,
-        recountSale: saleCreated ? saleCreated.sale : null,
-        pdfUrl: saleCreated ? saleCreated.pdfUrl : null
-      });
+      sseHub?.broadcast('shift:changed', { action: 'recounted', id: result?.activeShift?.id });
+      if (result?.recountSale) {
+        sseHub?.broadcast('sales:changed', { action: 'recount-sale', id: result.recountSale.id });
+        sseHub?.broadcast('products:changed', { action: 'stock-updated' });
+        sseHub?.broadcast('inventory:changed', { action: 'recount-sale' });
+      }
+      return sendJson(res, 200, result);
     } catch (err) {
-      return sendError(res, err.statusCode || 400, err.message);
+      return sendRouteError(res, err, 400);
     }
   }
 
   if (method === 'POST' && pathname === '/api/shifts/end') {
     const body = await readJsonBody(req);
     try {
-      const { active, saleItems, recountSummary } = storage.prepareShiftEndRecount(currentUser, {
-        reconteoItems: body.reconteoItems,
-        dineroActual: body.dineroActual
-      });
-
-      const saleCreated = await createRecountSaleIfNeeded({
-        saleItems,
-        metodoPago: body.metodoPagoCierre,
-        notas: body.notas,
-        defaultNota: 'Venta generada por reconteo al finalizar turno',
+      const result = await storage.endShiftTransaction(
         currentUser,
-        activeShift: active,
-        extraFields: { esCierreReconteo: true }
-      });
-
-      const endResult = storage.endShift(currentUser, {
-        notas: body.notas,
-        recountSummary,
-        recountSale: saleCreated ? saleCreated.sale : null,
-        dineroActual: body.dineroActual
-      });
-
+        {
+          notas: body.notas,
+          reconteoItems: body.reconteoItems,
+          metodoPagoCierre: body.metodoPagoCierre,
+          dineroActual: body.dineroActual,
+          desgloseBilletes: body.desgloseBilletes
+        },
+        generateSalePdf
+      );
+      sseHub?.broadcast('shift:changed', { action: 'ended', id: result?.closedShift?.id });
+      if (result?.recountSale) {
+        sseHub?.broadcast('sales:changed', { action: 'recount-sale', id: result.recountSale.id });
+        sseHub?.broadcast('products:changed', { action: 'stock-updated' });
+        sseHub?.broadcast('inventory:changed', { action: 'recount-sale' });
+      }
       return sendJson(res, 200, {
-        ...endResult,
-        recountSale: saleCreated ? saleCreated.sale : null,
-        pdfUrl: saleCreated ? saleCreated.pdfUrl : null
+        ...result,
+        ...shapeShiftStateForUser(result, currentUser)
       });
     } catch (err) {
-      return sendError(res, err.statusCode || 400, err.message);
+      return sendRouteError(res, err, 400);
     }
   }
 
   // Usuarios
   if (method === 'GET' && pathname === '/api/users') {
-    return sendJson(res, 200, storage.getUsers());
+    return sendJson(res, 200, await storage.getUsers());
   }
 
   if (method === 'POST' && pathname === '/api/users') {
     const body = await readJsonBody(req);
     try {
-      const created = storage.createUser(body);
+      const created = await storage.createUser(body);
       return sendJson(res, 201, created);
     } catch (err) {
-      return sendError(res, 400, err.message);
+      return sendRouteError(res, err, 400);
     }
   }
 
@@ -596,15 +1182,15 @@ async function handleApi(req, res, urlObj, sessions) {
     if (method === 'PUT') {
       const body = await readJsonBody(req);
       try {
-        const updated = storage.updateUser(id, body);
+        const updated = await storage.updateUser(id, body);
         if (!updated) return sendError(res, 404, 'Usuario no encontrado.');
         return sendJson(res, 200, updated);
       } catch (err) {
-        return sendError(res, 400, err.message);
+        return sendRouteError(res, err, 400);
       }
     }
     if (method === 'DELETE') {
-      const removed = storage.deleteUser(id);
+      const removed = await storage.deleteUser(id);
       if (!removed) return sendError(res, 404, 'Usuario no encontrado.');
       return sendJson(res, 200, { ok: true, removed });
     }
@@ -612,16 +1198,20 @@ async function handleApi(req, res, urlObj, sessions) {
 
   // Categorías
   if (method === 'GET' && pathname === '/api/categories') {
-    return sendJson(res, 200, storage.getCategories());
+    return sendJson(res, 200, await storage.getCategories());
   }
 
   if (method === 'POST' && pathname === '/api/categories') {
     const body = await readJsonBody(req);
     try {
-      const created = storage.createCategory(body.nombre);
+      const created = await storage.createCategory({
+        nombre: body.nombre,
+        imagen: body.imagen
+      });
+      sseHub?.broadcast('categories:changed', { action: 'created', id: created.id });
       return sendJson(res, 201, created);
     } catch (err) {
-      return sendError(res, 400, err.message);
+      return sendRouteError(res, err, 400);
     }
   }
 
@@ -631,23 +1221,30 @@ async function handleApi(req, res, urlObj, sessions) {
     if (method === 'PUT') {
       const body = await readJsonBody(req);
       try {
-        const updated = storage.updateCategory(id, body.nombre);
+        const updated = await storage.updateCategory(id, {
+          nombre: body.nombre,
+          imagen: body.imagen
+        });
         if (!updated) return sendError(res, 404, 'Categoría no encontrada.');
+        sseHub?.broadcast('categories:changed', { action: 'updated', id: updated.id });
+        sseHub?.broadcast('products:changed', { action: 'category-renamed' });
         return sendJson(res, 200, updated);
       } catch (err) {
-        return sendError(res, 400, err.message);
+        return sendRouteError(res, err, 400);
       }
     }
     if (method === 'DELETE') {
-      const removed = storage.deleteCategory(id);
+      const removed = await storage.deleteCategory(id);
       if (!removed) return sendError(res, 404, 'Categoría no encontrada.');
+      sseHub?.broadcast('categories:changed', { action: 'deleted', id: removed.id });
+      sseHub?.broadcast('products:changed', { action: 'category-deleted' });
       return sendJson(res, 200, { ok: true, removed });
     }
   }
 
   // Productos
   if (method === 'GET' && pathname === '/api/products') {
-    return sendJson(res, 200, storage.getProducts());
+    return sendJson(res, 200, await storage.getProducts());
   }
 
   if (method === 'POST' && pathname === '/api/products') {
@@ -666,12 +1263,19 @@ async function handleApi(req, res, urlObj, sessions) {
     if (!Number.isFinite(precioCosto) || precioCosto < 0) {
       return sendError(res, 400, 'El precio de costo es obligatorio y debe ser un número válido mayor o igual a 0.');
     }
-    const created = storage.createProduct(body);
+    const created = await storage.createProduct(body);
+    sseHub?.broadcast('products:changed', { action: 'created', id: created.id });
+    if (created.controlarStock && created.stock > 0) {
+      sseHub?.broadcast('inventory:changed', { action: 'initial-stock', id: created.id });
+    }
+    if (created.categoria) {
+      sseHub?.broadcast('categories:changed', { action: 'synced' });
+    }
     return sendJson(res, 201, created);
   }
 
   if (method === 'POST' && pathname === '/api/products/sample') {
-    const current = storage.getProducts();
+    const current = await storage.getProducts();
     if (current.length > 0) {
       return sendJson(res, 200, { added: 0, products: current });
     }
@@ -682,9 +1286,12 @@ async function handleApi(req, res, urlObj, sessions) {
       { producto: 'Bocadito de jamón y queso', precio: 450, precioCosto: 250, descripcion: 'Pan suave con jamón y queso.', categoria: 'Comida', controlarStock: true, stock: 18, stockMinimo: 4, unidad: 'ud.' }
     ];
     for (const item of samples) {
-      storage.createProduct(item);
+      await storage.createProduct(item);
     }
-    return sendJson(res, 201, { added: samples.length, products: storage.getProducts() });
+    sseHub?.broadcast('products:changed', { action: 'samples-created' });
+    sseHub?.broadcast('inventory:changed', { action: 'samples-created' });
+    sseHub?.broadcast('categories:changed', { action: 'synced' });
+    return sendJson(res, 201, { added: samples.length, products: await storage.getProducts() });
   }
 
   if (method === 'POST' && pathname === '/api/products/import') {
@@ -692,14 +1299,14 @@ async function handleApi(req, res, urlObj, sessions) {
     if (!Array.isArray(body.products)) {
       return sendError(res, 400, 'Formato inválido: se esperaba una lista de productos.');
     }
-    const existing = storage.getProducts();
+    const existing = await storage.getProducts();
     let importedCount = 0;
     for (const item of body.products) {
       const nombre = String(item.producto || '').trim();
       const precio = Number(item.precio);
       if (!nombre || !Number.isFinite(precio) || precio < 0) continue;
       const costoRaw = Number(item.precioCosto);
-      storage.createProduct({
+      await storage.createProduct({
         producto: nombre,
         precio,
         precioCosto: Number.isFinite(costoRaw) && costoRaw >= 0 ? costoRaw : 0,
@@ -713,6 +1320,11 @@ async function handleApi(req, res, urlObj, sessions) {
         unidad: item.unidad || 'ud.'
       });
       importedCount++;
+    }
+    if (importedCount > 0) {
+      sseHub?.broadcast('products:changed', { action: 'imported' });
+      sseHub?.broadcast('inventory:changed', { action: 'imported' });
+      sseHub?.broadcast('categories:changed', { action: 'synced' });
     }
     return sendJson(res, 200, { imported: importedCount, total: existing.length + importedCount });
   }
@@ -738,20 +1350,38 @@ async function handleApi(req, res, urlObj, sessions) {
           return sendError(res, 400, 'El precio de costo es obligatorio y debe ser un número válido mayor o igual a 0.');
         }
       }
-      const updated = storage.updateProduct(id, body);
-      if (!updated) return sendError(res, 404, 'Artículo no encontrado.');
-      return sendJson(res, 200, updated);
+      const versionRaw = body.version;
+      const version =
+        versionRaw === undefined || versionRaw === null || versionRaw === '' ? NaN : Number(versionRaw);
+      if (!Number.isInteger(version) || version < 1) {
+        return sendError(res, 400, 'La versión del producto es obligatoria y debe ser un número entero válido.');
+      }
+      // Ignorar stock al editar información del artículo; los cambios de stock deben usar /api/inventory/:id/adjust.
+      const { stock: _ignoredStock, ...productPayload } = body || {};
+      try {
+        const updated = await storage.updateProduct(id, { ...productPayload, version });
+        if (!updated) return sendError(res, 404, 'Artículo no encontrado.');
+        sseHub?.broadcast('products:changed', { action: 'updated', id: updated.id });
+        if (updated.categoria) {
+          sseHub?.broadcast('categories:changed', { action: 'synced' });
+        }
+        return sendJson(res, 200, updated);
+      } catch (err) {
+        return sendRouteError(res, err, 400);
+      }
     }
     if (method === 'DELETE') {
-      const removed = storage.deleteProduct(id);
+      const removed = await storage.deleteProduct(id);
       if (!removed) return sendError(res, 404, 'Artículo no encontrado.');
+      sseHub?.broadcast('products:changed', { action: 'deleted', id: removed.id });
+      sseHub?.broadcast('inventory:changed', { action: 'product-deleted', id: removed.id });
       return sendJson(res, 200, { ok: true, removed });
     }
   }
 
   // Inventario y movimientos
   if (method === 'GET' && pathname === '/api/inventory/movements') {
-    return sendJson(res, 200, storage.getInventoryMovements());
+    return sendJson(res, 200, await storage.getInventoryMovements());
   }
 
   const invAdjustMatch = pathname.match(/^\/api\/inventory\/([^/]+)\/adjust$/);
@@ -759,15 +1389,17 @@ async function handleApi(req, res, urlObj, sessions) {
     const id = decodeURIComponent(invAdjustMatch[1]);
     const body = await readJsonBody(req);
     try {
-      const result = storage.adjustProductStock(id, {
+      const result = await storage.adjustProductStock(id, {
         mode: body.mode,
         cantidad: body.cantidad,
         motivo: body.motivo
       });
       if (!result) return sendError(res, 404, 'Artículo no encontrado.');
+      sseHub?.broadcast('inventory:changed', { action: body.mode || 'adjust', id });
+      sseHub?.broadcast('products:changed', { action: 'stock-adjusted', id });
       return sendJson(res, 200, result);
     } catch (err) {
-      return sendError(res, 400, err.message);
+      return sendRouteError(res, err, 400);
     }
   }
 
@@ -820,63 +1452,48 @@ async function handleApi(req, res, urlObj, sessions) {
 
   // Ventas y generación de PDF
   if (method === 'GET' && pathname === '/api/sales') {
-    return sendJson(res, 200, storage.getSales());
+    return sendJson(res, 200, await storage.getSales());
   }
 
   if (method === 'POST' && pathname === '/api/sales') {
     const body = await readJsonBody(req);
-    const shiftState = storage.getShiftState();
-    if (currentUser.rol === 'Cajera') {
-      if (!shiftState.activeShift) {
-        return sendError(res, 409, 'Debes aceptar el inicio de turno antes de registrar una venta.');
-      }
-      if (shiftState.activeShift.userId !== currentUser.id) {
-        return sendError(
-          res,
-          409,
-          `No puedes vender. ${shiftState.activeShift.nombreCompleto} está en turno y debe darle al botón Finalizar turno.`
-        );
-      }
-    }
-
     let parsed;
     try {
-      parsed = parseSalePayload(body);
+      parsed = parseSalePayload(body, req);
     } catch (err) {
       return sendError(res, err.statusCode || 400, err.message);
     }
 
-    let saleResult;
     try {
-      saleResult = await createAndPersistSale({
-        items: parsed.items,
-        metodoPago: parsed.metodoPago,
-        efectivoRecibido: parsed.efectivoRecibido,
-        cambio: parsed.cambio,
-        notas: parsed.notas,
-        currentUser,
-        activeShift: shiftState.activeShift
-      });
-    } catch (stockErr) {
-      return sendError(res, 409, stockErr.message);
+      const saleResult = await storage.executeSaleTransaction(
+        {
+          items: parsed.items,
+          metodoPago: parsed.metodoPago,
+          efectivoRecibido: parsed.efectivoRecibido,
+          cambio: parsed.cambio,
+          notas: parsed.notas,
+          clientRequestId: parsed.clientRequestId,
+          currentUser
+        },
+        generateSalePdf
+      );
+      if (!saleResult.idempotentReplay) {
+        sseHub?.broadcast('sales:changed', { action: 'created', id: saleResult.sale?.id });
+        sseHub?.broadcast('products:changed', { action: 'stock-updated' });
+        sseHub?.broadcast('inventory:changed', { action: 'sale', id: saleResult.sale?.id });
+        if (saleResult.activeShift) {
+          sseHub?.broadcast('shift:changed', { action: 'sale', id: saleResult.activeShift.id });
+        }
+      }
+      return sendJson(res, saleResult.idempotentReplay ? 200 : 201, saleResult);
+    } catch (err) {
+      return sendRouteError(res, err, 409);
     }
-
-    const updatedShift = storage.recordSaleInActiveShift(saleResult.sale.total);
-
-    return sendJson(res, 201, {
-      ...saleResult,
-      activeShift: updatedShift
-    });
   }
 
   const saleMatch = pathname.match(/^\/api\/sales\/([^/]+)$/);
   if (saleMatch && method === 'PUT') {
     const saleId = decodeURIComponent(saleMatch[1]);
-    const existing = storage.getSales().find((s) => s.id === saleId);
-    if (!existing) {
-      return sendError(res, 404, 'Venta no encontrada.');
-    }
-
     const body = await readJsonBody(req);
     let parsed;
     try {
@@ -885,72 +1502,57 @@ async function handleApi(req, res, urlObj, sessions) {
       return sendError(res, err.statusCode || 400, err.message);
     }
 
-    const config = storage.getConfig();
-    try {
-      storage.reconcileEditedSaleStock(
-        existing.items,
-        parsed.items,
-        existing.numeroTicket,
-        config,
-        true
-      );
-    } catch (stockErr) {
-      return sendError(res, 409, stockErr.message);
-    }
-
     const editorName = `${currentUser.nombre} ${currentUser.apellido}`.trim() || currentUser.usuario;
-    const pdfPath = existing.pdfPath || (existing.pdfArchivo ? path.join(storage.TICKETS_DIR, existing.pdfArchivo) : null);
-    const updatedSale = {
-      ...existing,
-      items: parsed.items,
-      total: parsed.total,
-      metodoPago: parsed.metodoPago,
-      efectivoRecibido: parsed.efectivoRecibido,
-      cambio: parsed.cambio,
-      notas: parsed.notas,
-      editadoEn: new Date().toISOString(),
-      editadoPor: editorName
-    };
-
-    if (pdfPath) {
-      await generateSalePdf(updatedSale, config, pdfPath);
+    try {
+      const result = await storage.editSaleTransaction(
+        saleId,
+        parsed,
+        editorName,
+        generateSalePdf
+      );
+      if (!result) return sendError(res, 404, 'Venta no encontrada.');
+      sseHub?.broadcast('sales:changed', { action: 'updated', id: saleId });
+      sseHub?.broadcast('products:changed', { action: 'stock-updated' });
+      sseHub?.broadcast('inventory:changed', { action: 'sale-edited', id: saleId });
+      sseHub?.broadcast('shift:changed', { action: 'sale-edited' });
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendRouteError(res, err, 409);
     }
-
-    storage.reconcileEditedSaleStock(
-      existing.items,
-      parsed.items,
-      existing.numeroTicket,
-      config,
-      false
-    );
-    const result = storage.updateSaleAndShift(saleId, updatedSale);
-
-    return sendJson(res, 200, {
-      sale: result.sale,
-      activeShift: result.shiftState?.activeShift || null
-    });
   }
 
-  // Exportaciones directas desde disco
+  // Exportaciones desde PostgreSQL
   if (method === 'GET' && pathname === '/api/export/ventas.csv') {
-    storage.ensureDirs();
-    return safeServeFile(res, storage.DATA_DIR, 'ventas.csv', 'ventas-tpv.csv');
+    const csv = await storage.buildSalesCsv();
+    return sendDownloadText(res, 200, csv, 'text/csv; charset=utf-8', 'ventas-tpv.csv');
   }
   if (method === 'GET' && pathname === '/api/export/ventas.json') {
-    storage.ensureDirs();
-    return safeServeFile(res, storage.DATA_DIR, 'ventas.json', 'ventas-tpv.json');
+    const json = JSON.stringify(await storage.getSales(), null, 2);
+    return sendDownloadText(res, 200, json, 'application/json; charset=utf-8', 'ventas-tpv.json');
   }
   if (method === 'GET' && pathname === '/api/export/productos.json') {
-    storage.ensureDirs();
-    return safeServeFile(res, storage.DATA_DIR, 'productos.json', 'productos-tpv.json');
+    const json = JSON.stringify(await storage.getProducts(), null, 2);
+    return sendDownloadText(res, 200, json, 'application/json; charset=utf-8', 'productos-tpv.json');
   }
   if (method === 'GET' && pathname === '/api/export/inventario.csv') {
-    storage.ensureDirs();
-    return safeServeFile(res, storage.DATA_DIR, 'movimientos_inventario.csv', 'movimientos-inventario.csv');
+    const csv = await storage.buildInventoryMovementsCsv();
+    return sendDownloadText(
+      res,
+      200,
+      csv,
+      'text/csv; charset=utf-8',
+      'movimientos-inventario.csv'
+    );
   }
   if (method === 'GET' && pathname === '/api/export/inventario.json') {
-    storage.ensureDirs();
-    return safeServeFile(res, storage.DATA_DIR, 'movimientos_inventario.json', 'movimientos-inventario.json');
+    const json = JSON.stringify(await storage.getInventoryMovements(), null, 2);
+    return sendDownloadText(
+      res,
+      200,
+      json,
+      'application/json; charset=utf-8',
+      'movimientos-inventario.json'
+    );
   }
 
   return sendError(res, 404, 'Ruta API no encontrada.');
@@ -1005,11 +1607,41 @@ function serveFrontendRequest(req, res, pathname) {
   sendError(res, 404, 'Archivo no encontrado');
 }
 
-function createServer() {
+let initPromise = null;
+let initStatus = 'pending'; // 'pending' | 'initializing' | 'ready' | 'error'
+let initError = null;
+
+function ensureInitialized() {
+  if (!initPromise) {
+    initStatus = 'initializing';
+    initError = null;
+    initPromise = storage
+      .initDatabase()
+      .then((info) => {
+        initStatus = 'ready';
+        initError = null;
+        return info;
+      })
+      .catch((err) => {
+        initStatus = 'error';
+        initError = sanitizeHealthError(err);
+        initPromise = null;
+        throw err;
+      });
+  }
+  return initPromise;
+}
+
+function createServer(options = {}) {
   storage.ensureDirs();
   const sessions = new Map();
+  const sseHub = createSseHub();
+  const dbMonitor = createDbHealthMonitor({
+    sseHub,
+    intervalMs: options.healthCheckIntervalMs
+  });
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       let urlObj;
       try {
@@ -1020,7 +1652,10 @@ function createServer() {
       const pathname = urlObj.pathname;
 
       if (pathname.startsWith('/api/')) {
-        await handleApi(req, res, urlObj, sessions);
+        if (pathname !== '/api/health') {
+          await ensureInitialized();
+        }
+        await handleApi(req, res, urlObj, sessions, sseHub);
         return;
       }
 
@@ -1039,38 +1674,127 @@ function createServer() {
 
       serveFrontendRequest(req, res, pathname);
     } catch (err) {
-      console.error('Error en petición:', err);
+      console.error('Error en petición:', err.message);
       if (!res.headersSent) {
-        sendError(res, 500, err.message || 'Error interno del servidor.');
+        sendRouteError(res, err, 500);
       }
     }
   });
+
+  server._sseHub = sseHub;
+  server._dbMonitor = dbMonitor;
+
+  server.on('close', () => {
+    dbMonitor.stop();
+    sseHub.closeAll();
+  });
+
+  return server;
+}
+
+async function shutdownServer(server, { timeoutMs = 2000 } = {}) {
+  if (!server) {
+    await db.closePool();
+    return;
+  }
+  if (server._shutdownPromise) {
+    return server._shutdownPromise;
+  }
+
+  server._shutdownPromise = (async () => {
+    server._dbMonitor?.stop();
+    server._sseHub?.closeAll();
+
+    if (server.listening) {
+      await new Promise((resolve) => {
+        const forceTimer = setTimeout(() => {
+          server.closeAllConnections?.();
+          resolve();
+        }, timeoutMs);
+        forceTimer.unref?.();
+
+        server.close(() => {
+          clearTimeout(forceTimer);
+          resolve();
+        });
+        server.closeIdleConnections?.();
+      });
+    }
+
+    await db.closePool();
+  })();
+
+  return server._shutdownPromise;
+}
+
+function registerSignalHandlers(server) {
+  let handling = false;
+  const onSignal = async (signal) => {
+    if (handling) return;
+    handling = true;
+    console.log(`\nRecibida señal ${signal}. Cerrando servidor La Guajira TPV limpiamente...`);
+    try {
+      await shutdownServer(server);
+      process.exit(0);
+    } catch (err) {
+      console.error('Error durante el cierre limpio:', err.message);
+      process.exit(1);
+    }
+  };
+
+  process.once('SIGINT', () => onSignal('SIGINT'));
+  process.once('SIGTERM', () => onSignal('SIGTERM'));
+}
+
+async function startServer() {
+  const initInfo = await ensureInitialized();
+  const server = createServer();
+  await new Promise((resolve) => {
+    server.listen(PORT, HOST, resolve);
+  });
+  registerSignalHandlers(server);
+
+  const urls = getLocalNetworkUrls(PORT);
+  const dbCfg = db.getDbConfig();
+  console.log('');
+  console.log('==============================================');
+  console.log('  TPV Local - La Guajira iniciado');
+  console.log('==============================================');
+  console.log('  Acceso en este equipo / red local:');
+  for (const u of urls) {
+    console.log(`   -> ${u}`);
+  }
+  console.log('');
+  console.log(`  Base de datos PostgreSQL : ${dbCfg.database} (${dbCfg.host}${dbCfg.port ? ':' + dbCfg.port : ''})`);
+  console.log(`  Migraciones aplicadas    : ${initInfo.migrationResult.applied.length}`);
+  if (!initInfo.jsonMigrationResult.skipped) {
+    console.log('  Migración JSON -> PG     :', initInfo.jsonMigrationResult.counts);
+  }
+  console.log(`  Tickets PDF guardados en : ${storage.TICKETS_DIR}`);
+  console.log(`  Imágenes guardadas en    : ${storage.IMAGES_DIR}`);
+  console.log(`  Frontend servido desde   : ${resolveFrontendDir()}`);
+  console.log('  Inicio de caja mínimo    : 0 CUP');
+  console.log('==============================================');
+  if (!fs.existsSync(path.join(resolveFrontendDir(), 'index.html'))) {
+    console.warn('AVISO: No existe public/index.html. Ejecuta "npm run build" antes de abrir el TPV.');
+  }
+  console.log('');
+  return server;
 }
 
 if (require.main === module) {
-  const server = createServer();
-  server.listen(PORT, HOST, () => {
-    const urls = getLocalNetworkUrls(PORT);
-    console.log('');
-    console.log('==============================================');
-    console.log('  TPV Local - La Guajira iniciado');
-    console.log('==============================================');
-    console.log('  Acceso en este equipo / red local:');
-    for (const u of urls) {
-      console.log(`   -> ${u}`);
-    }
-    console.log('');
-    console.log(`  Carpeta de datos en disco: ${storage.DATA_DIR}`);
-    console.log(`  Tickets PDF guardados en : ${storage.TICKETS_DIR}`);
-    console.log(`  Imágenes guardadas en    : ${storage.IMAGES_DIR}`);
-    console.log(`  Frontend servido desde   : ${resolveFrontendDir()}`);
-    console.log('  Inicio de caja mínimo    : 0 CUP');
-    console.log('==============================================');
-    if (!fs.existsSync(path.join(resolveFrontendDir(), 'index.html'))) {
-      console.warn('AVISO: No existe public/index.html. Ejecuta "npm run build" antes de abrir el TPV.');
-    }
-    console.log('');
+  startServer().catch(async (err) => {
+    console.error('Error crítico iniciando el servidor con PostgreSQL:', err.message);
+    await db.closePool().catch(() => {});
+    process.exit(1);
   });
 }
 
-module.exports = { createServer };
+module.exports = {
+  createServer,
+  startServer,
+  shutdownServer,
+  ensureInitialized,
+  isHttpsRequest,
+  buildSessionCookie
+};

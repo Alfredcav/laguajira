@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import Sidebar from './components/layout/Sidebar';
 import Topbar from './components/layout/Topbar';
 import LoginPage from './pages/LoginPage';
@@ -9,6 +9,7 @@ import ProductsPage from './pages/ProductsPage';
 import CategoriesPage from './pages/CategoriesPage';
 import OrdersPage from './pages/OrdersPage';
 import ShiftSalesPage from './pages/ShiftSalesPage';
+import ShiftRequestsPage from './pages/ShiftRequestsPage';
 import InventoryPage from './pages/InventoryPage';
 import UsersPage from './pages/UsersPage';
 import SettingsPage from './pages/SettingsPage';
@@ -18,6 +19,7 @@ const CART_STORAGE_KEY = 'laguajira_tpv_cart_v1';
 
 const PAGE_TITLES = {
   dashboard: 'Dashboard',
+  'shift-requests': 'Solicitudes de Turno',
   tpv: 'Caja (TPV)',
   'shift-sales': 'Ventas del Turno',
   analytics: 'Analíticas',
@@ -32,6 +34,7 @@ const PAGE_TITLES = {
 const ROLE_TABS = {
   Administrador: [
     'dashboard',
+    'shift-requests',
     'analytics',
     'products',
     'categories',
@@ -78,7 +81,18 @@ export default function App() {
   const [sales, setSales] = useState([]);
   const [shiftSales, setShiftSales] = useState([]);
   const [movements, setMovements] = useState([]);
-  const [shiftState, setShiftState] = useState({ activeShift: null, history: [] });
+  const [shiftState, setShiftState] = useState({
+    activeShift: null,
+    history: [],
+    requests: [],
+    pendingRequests: [],
+    activeRequest: null,
+    latestRequest: null,
+    closeRequests: [],
+    pendingCloseRequests: [],
+    activeCloseRequest: null,
+    latestCloseRequest: null
+  });
   const [cart, setCart] = useState(() => {
     try {
       const raw = localStorage.getItem(CART_STORAGE_KEY);
@@ -90,6 +104,33 @@ export default function App() {
   });
 
   const [toast, setToast] = useState(null);
+
+  const eventSourceRef = useRef(null);
+  const reconnectTimerRef = useRef(null);
+  const syncDebounceTimerRef = useRef(null);
+  const pendingSyncEventsRef = useRef(new Set());
+  const hadSseErrorRef = useRef(false);
+  const activeUserRef = useRef(null);
+  const seenPendingRequestIdsRef = useRef(null);
+  const seenPendingCloseIdsRef = useRef(null);
+  activeUserRef.current = authState.user;
+
+  const closeEventStream = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (syncDebounceTimerRef.current) {
+      clearTimeout(syncDebounceTimerRef.current);
+      syncDebounceTimerRef.current = null;
+    }
+    pendingSyncEventsRef.current.clear();
+    hadSseErrorRef.current = false;
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+  }, []);
 
   const notify = useCallback((message, isError = false) => {
     setToast({ message, isError });
@@ -134,6 +175,12 @@ export default function App() {
           setSales(salesList);
           setMovements(movs);
           setShiftState(shifts);
+          seenPendingRequestIdsRef.current = new Set(
+            (shifts?.pendingRequests || []).map((r) => r.id)
+          );
+          seenPendingCloseIdsRef.current = new Set(
+            (shifts?.pendingCloseRequests || []).map((r) => r.id)
+          );
           setShiftSales(currentShiftData?.sales || []);
         } else if (rol === 'Almacenero') {
           const movs = await apiFetch('/api/inventory/movements');
@@ -151,6 +198,12 @@ export default function App() {
           ]);
           setCategories(cats);
           setShiftState(shifts);
+          seenPendingRequestIdsRef.current = new Set(
+            (shifts?.pendingRequests || []).map((r) => r.id)
+          );
+          seenPendingCloseIdsRef.current = new Set(
+            (shifts?.pendingCloseRequests || []).map((r) => r.id)
+          );
           setShiftSales(currentShiftData?.sales || []);
           setUsers([]);
           setSales([]);
@@ -205,6 +258,193 @@ export default function App() {
     };
   }, [loadForUser, notify]);
 
+  const refreshByEvents = useCallback(async (eventSet, user) => {
+    if (!user || !eventSet || eventSet.size === 0) return;
+    const rol = user.rol;
+    const hasProducts = eventSet.has('products:changed');
+    const hasCategories = eventSet.has('categories:changed');
+    const hasSales = eventSet.has('sales:changed');
+    const hasInventory = eventSet.has('inventory:changed');
+    const hasShift = eventSet.has('shift:changed');
+
+    const tasks = [];
+    if (hasProducts || hasInventory || (rol === 'Administrador' && hasCategories) || (rol === 'Cajera' && hasShift)) {
+      tasks.push(
+        apiFetch('/api/products').then((prods) => {
+          setProducts(prods);
+        })
+      );
+    }
+    if (hasCategories && (rol === 'Administrador' || rol === 'Cajera')) {
+      tasks.push(
+        apiFetch('/api/categories').then((cats) => {
+          setCategories(cats);
+        })
+      );
+    }
+    if (hasInventory && (rol === 'Administrador' || rol === 'Almacenero')) {
+      tasks.push(
+        apiFetch('/api/inventory/movements').then((movs) => {
+          setMovements(movs);
+        })
+      );
+    }
+    if (hasSales && rol === 'Administrador') {
+      tasks.push(
+        apiFetch('/api/sales').then((salesList) => {
+          setSales(salesList);
+        })
+      );
+    }
+    if (hasShift && (rol === 'Administrador' || rol === 'Cajera')) {
+      tasks.push(
+        apiFetch('/api/shifts/status').then((shifts) => {
+          if (rol === 'Administrador') {
+            const nextPending = Array.isArray(shifts?.pendingRequests) ? shifts.pendingRequests : [];
+            const prevSeen = seenPendingRequestIdsRef.current;
+            if (prevSeen instanceof Set) {
+              const newlyArrived = nextPending.filter((r) => !prevSeen.has(r.id));
+              if (newlyArrived.length > 0) {
+                const first = newlyArrived[0];
+                if (newlyArrived.length === 1 && first.rechazoCajera) {
+                  notify(
+                    `${first.nombreCompleto} rechazó el inventario asignado`,
+                    true
+                  );
+                } else {
+                  notify(
+                    newlyArrived.length === 1
+                      ? `Nueva solicitud de inicio de turno de ${first.nombreCompleto}`
+                      : `${newlyArrived.length} nuevas solicitudes de inicio de turno`
+                  );
+                }
+              }
+            }
+            seenPendingRequestIdsRef.current = new Set(nextPending.map((r) => r.id));
+
+            const nextClosePending = Array.isArray(shifts?.pendingCloseRequests)
+              ? shifts.pendingCloseRequests
+              : [];
+            const prevSeenClose = seenPendingCloseIdsRef.current;
+            if (prevSeenClose instanceof Set) {
+              const newlyClose = nextClosePending.filter((r) => !prevSeenClose.has(r.id));
+              if (newlyClose.length > 0) {
+                notify(
+                  newlyClose.length === 1
+                    ? `Nueva solicitud de cierre de turno de ${newlyClose[0].nombreCompleto}`
+                    : `${newlyClose.length} nuevas solicitudes de cierre de turno`
+                );
+              }
+            }
+            seenPendingCloseIdsRef.current = new Set(nextClosePending.map((r) => r.id));
+          }
+          setShiftState(shifts);
+        })
+      );
+    }
+    if ((hasShift || hasSales) && (rol === 'Administrador' || rol === 'Cajera')) {
+      tasks.push(
+        apiFetch('/api/shifts/current-sales').then((currentShiftData) => {
+          setShiftSales(currentShiftData?.sales || []);
+        })
+      );
+    }
+
+    if (tasks.length === 0) return;
+    await Promise.all(tasks);
+  }, [notify]);
+
+  const authUserId = authState.user?.id || null;
+  const authUserRol = authState.user?.rol || null;
+
+  useEffect(() => {
+    if (!authUserId || typeof window === 'undefined' || typeof window.EventSource !== 'function') {
+      closeEventStream();
+      return undefined;
+    }
+
+    let disposed = false;
+
+    const scheduleSync = (eventName) => {
+      pendingSyncEventsRef.current.add(eventName);
+      if (syncDebounceTimerRef.current) {
+        clearTimeout(syncDebounceTimerRef.current);
+      }
+      syncDebounceTimerRef.current = setTimeout(() => {
+        syncDebounceTimerRef.current = null;
+        const batch = new Set(pendingSyncEventsRef.current);
+        pendingSyncEventsRef.current.clear();
+        const user = activeUserRef.current;
+        if (!disposed && user && batch.size > 0) {
+          refreshByEvents(batch, user).catch(() => {});
+        }
+      }, 100);
+    };
+
+    const connect = () => {
+      if (disposed || !activeUserRef.current) return;
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+
+      const es = new window.EventSource('/api/events', { withCredentials: true });
+      eventSourceRef.current = es;
+
+      es.addEventListener('open', () => {
+        if (disposed) return;
+        if (hadSseErrorRef.current) {
+          hadSseErrorRef.current = false;
+          const user = activeUserRef.current;
+          if (user) {
+            loadForUser(user).catch(() => {});
+          }
+        }
+      });
+
+      const eventNames = [
+        'products:changed',
+        'sales:changed',
+        'inventory:changed',
+        'shift:changed',
+        'categories:changed'
+      ];
+      for (const evt of eventNames) {
+        es.addEventListener(evt, () => {
+          scheduleSync(evt);
+        });
+      }
+
+      es.onerror = () => {
+        if (disposed) return;
+        hadSseErrorRef.current = true;
+        if (es.readyState === window.EventSource.CLOSED) {
+          if (eventSourceRef.current === es) {
+            eventSourceRef.current.close();
+            eventSourceRef.current = null;
+          }
+          if (!reconnectTimerRef.current && activeUserRef.current) {
+            reconnectTimerRef.current = setTimeout(() => {
+              reconnectTimerRef.current = null;
+              connect();
+            }, 3000);
+          }
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      closeEventStream();
+    };
+  }, [authUserId, authUserRol, closeEventStream, loadForUser, refreshByEvents]);
+
   const handleLoginSuccess = async (user, payload = null) => {
     setAuthState((prev) => ({ ...prev, loading: true }));
     if (payload?.shiftState) {
@@ -220,6 +460,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    closeEventStream();
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -262,10 +503,297 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      setShiftState({ activeShift: res.activeShift, history: res.history || [] });
+      setShiftState({
+        activeShift: res.activeShift,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
       setShiftSales([]);
       notify('Turno iniciado correctamente');
       return res.activeShift;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleCreateShiftRequest = async (payload = {}) => {
+    try {
+      const res = await apiFetch('/api/shifts/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      setShiftState({
+        activeShift: res.activeShift || null,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
+      notify(
+        res.created === false
+          ? 'Ya tienes una solicitud de inicio de turno activa'
+          : 'Solicitud de inicio de turno enviada al Administrador'
+      );
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleAssignShiftInventory = async (requestId, payload = {}) => {
+    try {
+      const res = await apiFetch(
+        `/api/shifts/requests/${encodeURIComponent(requestId)}/assign-inventory`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }
+      );
+      setShiftState({
+        activeShift: res.activeShift || null,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
+      seenPendingRequestIdsRef.current = new Set((res.pendingRequests || []).map((r) => r.id));
+      notify(`Inventario asignado a ${res.request?.nombreCompleto || 'la cajera'}`);
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleAcceptAssignedInventory = async (requestId) => {
+    try {
+      const res = await apiFetch(
+        `/api/shifts/requests/${encodeURIComponent(requestId)}/accept`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        }
+      );
+      setShiftState({
+        activeShift: res.activeShift || null,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
+      setShiftSales([]);
+      if (res.stockAdjusted) {
+        await loadForUser(authState.user);
+      }
+      notify('Inventario aceptado · Turno iniciado correctamente');
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleRejectAssignedInventory = async (requestId, payload = {}) => {
+    try {
+      const res = await apiFetch(
+        `/api/shifts/requests/${encodeURIComponent(requestId)}/reject-inventory`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }
+      );
+      setShiftState({
+        activeShift: res.activeShift || null,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
+      notify('Inventario rechazado · Se notificó al Administrador');
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleRejectShiftRequest = async (requestId, payload = {}) => {
+    try {
+      const res = await apiFetch(`/api/shifts/requests/${encodeURIComponent(requestId)}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      setShiftState({
+        activeShift: res.activeShift || null,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
+      seenPendingRequestIdsRef.current = new Set((res.pendingRequests || []).map((r) => r.id));
+      notify('Solicitud rechazada');
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleCancelShiftRequest = async (requestId) => {
+    try {
+      const res = await apiFetch(`/api/shifts/requests/${encodeURIComponent(requestId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      setShiftState({
+        activeShift: res.activeShift || null,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
+      notify('Solicitud de inicio de turno cancelada');
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const applyShiftStateResponse = (res) => {
+    setShiftState({
+      activeShift: res.activeShift || null,
+      history: res.history || [],
+      requests: res.requests || [],
+      pendingRequests: res.pendingRequests || [],
+      activeRequest: res.activeRequest || null,
+      latestRequest: res.latestRequest || null,
+      closeRequests: res.closeRequests || [],
+      pendingCloseRequests: res.pendingCloseRequests || [],
+      activeCloseRequest: res.activeCloseRequest || null,
+      latestCloseRequest: res.latestCloseRequest || null
+    });
+  };
+
+  const handleCreateShiftCloseRequest = async (payload = {}) => {
+    try {
+      const res = await apiFetch('/api/shifts/close-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      applyShiftStateResponse(res);
+      notify('Solicitud de cierre enviada al Administrador con el cuadre de caja');
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleApproveShiftCloseRequest = async (requestId, payload = {}) => {
+    try {
+      const res = await apiFetch(
+        `/api/shifts/close-requests/${encodeURIComponent(requestId)}/approve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }
+      );
+      applyShiftStateResponse(res);
+      seenPendingCloseIdsRef.current = new Set(
+        (res.pendingCloseRequests || []).map((r) => r.id)
+      );
+      await loadForUser(authState.user);
+      notify(`Cierre de turno aprobado para ${res.closeRequest?.nombreCompleto || 'la cajera'}`);
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleRejectShiftCloseRequest = async (requestId, payload = {}) => {
+    try {
+      const res = await apiFetch(
+        `/api/shifts/close-requests/${encodeURIComponent(requestId)}/reject`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }
+      );
+      applyShiftStateResponse(res);
+      seenPendingCloseIdsRef.current = new Set(
+        (res.pendingCloseRequests || []).map((r) => r.id)
+      );
+      notify('Solicitud de cierre rechazada');
+      return res;
+    } catch (err) {
+      notify(err.message, true);
+      throw err;
+    }
+  };
+
+  const handleCancelShiftCloseRequest = async (requestId) => {
+    try {
+      const res = await apiFetch(
+        `/api/shifts/close-requests/${encodeURIComponent(requestId)}/cancel`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        }
+      );
+      applyShiftStateResponse(res);
+      notify('Solicitud de cierre cancelada');
+      return res;
     } catch (err) {
       notify(err.message, true);
       throw err;
@@ -299,7 +827,18 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload || {})
       });
-      setShiftState({ activeShift: null, history: res.history || [] });
+      setShiftState({
+        activeShift: null,
+        history: res.history || [],
+        requests: res.requests || [],
+        pendingRequests: res.pendingRequests || [],
+        activeRequest: res.activeRequest || null,
+        latestRequest: res.latestRequest || null,
+        closeRequests: res.closeRequests || [],
+        pendingCloseRequests: res.pendingCloseRequests || [],
+        activeCloseRequest: res.activeCloseRequest || null,
+        latestCloseRequest: res.latestCloseRequest || null
+      });
       await loadForUser(authState.user);
       notify(
         res.recountSale
@@ -501,10 +1040,28 @@ export default function App() {
         notify('Artículo creado');
       }
       await loadForUser(authState.user);
-      return true;
+      return { ok: true };
     } catch (err) {
+      if (err.status === 409) {
+        const currentProduct = err.data?.currentProduct || null;
+        if (currentProduct) {
+          setProducts((prev) =>
+            prev.map((item) => (item.id === currentProduct.id ? currentProduct : item))
+          );
+        }
+        const msg =
+          err.message ||
+          'Este producto fue modificado por otro usuario. Actualiza la información antes de guardar';
+        notify(msg, true);
+        return {
+          ok: false,
+          conflict: true,
+          message: msg,
+          currentProduct
+        };
+      }
       notify(err.message, true);
-      return false;
+      return { ok: false, conflict: false, message: err.message };
     }
   };
 
@@ -537,12 +1094,16 @@ export default function App() {
     }
   };
 
-  const handleCreateCategory = async (nombre) => {
+  const handleCreateCategory = async (nombreOrPayload, imagenArg = '') => {
+    const isObj = nombreOrPayload && typeof nombreOrPayload === 'object';
+    const payload = isObj
+      ? { nombre: nombreOrPayload.nombre, imagen: nombreOrPayload.imagen || '' }
+      : { nombre: nombreOrPayload, imagen: imagenArg || '' };
     try {
       const created = await apiFetch('/api/categories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nombre })
+        body: JSON.stringify(payload)
       });
       await loadForUser(authState.user);
       notify(`Categoría "${created.nombre}" creada`);
@@ -553,15 +1114,25 @@ export default function App() {
     }
   };
 
-  const handleRenameCategory = async (id, nombre) => {
+  const handleRenameCategory = async (id, nombreOrPayload, imagenArg = undefined) => {
+    const isObj = nombreOrPayload && typeof nombreOrPayload === 'object';
+    const payload = isObj
+      ? {
+          nombre: nombreOrPayload.nombre,
+          ...(nombreOrPayload.imagen !== undefined ? { imagen: nombreOrPayload.imagen } : {})
+        }
+      : {
+          nombre: nombreOrPayload,
+          ...(imagenArg !== undefined ? { imagen: imagenArg } : {})
+        };
     try {
       await apiFetch(`/api/categories/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nombre })
+        body: JSON.stringify(payload)
       });
       await loadForUser(authState.user);
-      notify('Categoría renombrada');
+      notify('Categoría actualizada');
       return true;
     } catch (err) {
       notify(err.message, true);
@@ -688,6 +1259,12 @@ export default function App() {
         onCloseMobile={() => setMobileOpen(false)}
         lowStockCount={lowStockCount}
         shiftSalesCount={shiftSales.length}
+        pendingShiftRequestsCount={
+          (Array.isArray(shiftState.pendingRequests) ? shiftState.pendingRequests.length : 0) +
+          (Array.isArray(shiftState.pendingCloseRequests)
+            ? shiftState.pendingCloseRequests.length
+            : 0)
+        }
         businessName={config?.businessName}
         currentUser={currentUser}
       />
@@ -701,6 +1278,8 @@ export default function App() {
           sales={sales}
           products={products}
           users={users}
+          pendingShiftRequests={shiftState.pendingRequests || []}
+          pendingCloseRequests={shiftState.pendingCloseRequests || []}
           config={config}
           currentUser={currentUser}
           onNavigate={handleNavigate}
@@ -719,9 +1298,22 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
+          {effectiveTab === 'shift-requests' && (
+            <ShiftRequestsPage
+              shiftState={shiftState}
+              products={products}
+              config={config}
+              onAssignInventory={handleAssignShiftInventory}
+              onRejectRequest={handleRejectShiftRequest}
+              onApproveCloseRequest={handleApproveShiftCloseRequest}
+              onRejectCloseRequest={handleRejectShiftCloseRequest}
+              onRefresh={handleRefreshShift}
+            />
+          )}
           {effectiveTab === 'tpv' && (
             <TpvPage
               products={products}
+              categoryList={categories}
               config={config}
               cart={cart}
               onAddToCart={handleAddToCart}
@@ -733,6 +1325,13 @@ export default function App() {
               canConfigure={currentUser.rol === 'Administrador'}
               currentUser={currentUser}
               activeShift={shiftState.activeShift}
+              shiftState={shiftState}
+              onRequestStartShift={handleCreateShiftRequest}
+              onCancelShiftRequest={handleCancelShiftRequest}
+              onAcceptAssignedInventory={handleAcceptAssignedInventory}
+              onRejectAssignedInventory={handleRejectAssignedInventory}
+              onRequestEndShift={handleCreateShiftCloseRequest}
+              onCancelEndShiftRequest={handleCancelShiftCloseRequest}
               onStartShift={handleStartShift}
               onRecountShift={handleRecountShift}
               onEndShift={handleEndShift}
@@ -783,6 +1382,8 @@ export default function App() {
               onCreateCategory={handleCreateCategory}
               onRenameCategory={handleRenameCategory}
               onDeleteCategory={handleDeleteCategory}
+              onUploadImage={handleUploadImage}
+              onNotify={notify}
             />
           )}
           {effectiveTab === 'orders' && (
@@ -791,7 +1392,6 @@ export default function App() {
               products={products}
               config={config}
               shiftState={shiftState}
-              onEndShift={handleEndShift}
               onEditSale={handleEditSale}
               onRefresh={() => loadForUser(currentUser)}
             />

@@ -11,6 +11,7 @@ datos/
 # Archivos de entorno y credenciales
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.crt

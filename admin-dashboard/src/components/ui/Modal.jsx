@@ -20,8 +20,8 @@ export default function Modal({ open, onClose, title, subtitle, children, maxWid
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className={`w-full ${maxWidth} rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl`}>
-        <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+      <div className={`flex max-h-[92vh] w-full ${maxWidth} flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl`}>
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
             <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
             {subtitle && <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>}
@@ -35,7 +35,7 @@ export default function Modal({ open, onClose, title, subtitle, children, maxWid
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="mt-5">{children}</div>
+        <div className="mt-5 overflow-y-auto pr-0.5">{children}</div>
       </div>
     </div>
   );

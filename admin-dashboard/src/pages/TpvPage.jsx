@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   ShoppingCart,
@@ -15,14 +15,49 @@ import {
   RefreshCw,
   Clock,
   ClipboardCheck,
-  ArrowLeft
+  ArrowLeft,
+  Banknote,
+  RotateCcw,
+  Hourglass,
+  XCircle,
+  Send
 } from 'lucide-react';
 import Modal from '../components/ui/Modal';
 import ShiftElapsedClock from '../components/ui/ShiftElapsedClock';
 import { formatDateEs, formatMoney, initialsOf, roundCurrency } from '../utils/format';
 
+const CASH_DENOMINATIONS = [
+  20000, 10000, 5000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5, 3, 1
+];
+
+function createEmptyBillCounts() {
+  return Object.fromEntries(CASH_DENOMINATIONS.map((denom) => [String(denom), '']));
+}
+
+function formatDenomination(denom) {
+  return String(denom).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function createClientRequestId() {
+  if (typeof window !== 'undefined' && window.crypto) {
+    if (typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    if (typeof window.crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  return `sale-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
 export default function TpvPage({
   products,
+  categoryList = [],
   config,
   cart,
   onAddToCart,
@@ -34,6 +69,13 @@ export default function TpvPage({
   canConfigure = true,
   currentUser,
   activeShift,
+  shiftState,
+  onRequestStartShift,
+  onCancelShiftRequest,
+  onAcceptAssignedInventory,
+  onRejectAssignedInventory,
+  onRequestEndShift,
+  onCancelEndShiftRequest,
   onStartShift,
   onRecountShift,
   onEndShift,
@@ -46,14 +88,16 @@ export default function TpvPage({
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [saleResult, setSaleResult] = useState(null);
+  const savingRef = useRef(false);
+  const saleRequestIdRef = useRef(null);
 
   const [shiftError, setShiftError] = useState('');
   const [startingShift, setStartingShift] = useState(false);
-  const [shiftStep, setShiftStep] = useState('intro'); // 'intro' | 'check'
-  const [countedMap, setCountedMap] = useState({});
-  const [fondoInicial, setFondoInicial] = useState('0');
-  const [checkSearch, setCheckSearch] = useState('');
-  const [checkNotes, setCheckNotes] = useState('');
+  const [cancellingRequest, setCancellingRequest] = useState(false);
+  const [requestNotes, setRequestNotes] = useState('');
+  const [rejectInvModalOpen, setRejectInvModalOpen] = useState(false);
+  const [rejectInvReason, setRejectInvReason] = useState('');
+  const [respondingInventory, setRespondingInventory] = useState(false);
 
   const [recountModalOpen, setRecountModalOpen] = useState(false);
   const [recountMap, setRecountMap] = useState({});
@@ -64,22 +108,55 @@ export default function TpvPage({
   const [recountResult, setRecountResult] = useState(null);
 
   const [endShiftModalOpen, setEndShiftModalOpen] = useState(false);
-  const [endShiftCash, setEndShiftCash] = useState('');
+  const [endShiftBills, setEndShiftBills] = useState(createEmptyBillCounts);
   const [endShiftNotes, setEndShiftNotes] = useState('');
   const [endShiftError, setEndShiftError] = useState('');
   const [endingShift, setEndingShift] = useState(false);
+  const [cancellingCloseRequest, setCancellingCloseRequest] = useState(false);
   const [endShiftResult, setEndShiftResult] = useState(null);
 
   const isCashier = currentUser?.rol === 'Cajera';
   const hasOwnShift = Boolean(activeShift && activeShift.userId === currentUser?.id);
   const requiresShiftAcceptance = isCashier && !hasOwnShift;
+  const myOpenRequest =
+    shiftState?.activeRequest && shiftState.activeRequest.userId === currentUser?.id
+      ? shiftState.activeRequest
+      : null;
+  const myLatestRequest =
+    shiftState?.latestRequest && shiftState.latestRequest.userId === currentUser?.id
+      ? shiftState.latestRequest
+      : null;
+  const myPendingCloseRequest =
+    hasOwnShift &&
+    shiftState?.activeCloseRequest &&
+    shiftState.activeCloseRequest.turnoId === activeShift.id &&
+    shiftState.activeCloseRequest.estado === 'pending'
+      ? shiftState.activeCloseRequest
+      : null;
+  const myRejectedCloseRequest =
+    hasOwnShift &&
+    !myPendingCloseRequest &&
+    shiftState?.latestCloseRequest &&
+    shiftState.latestCloseRequest.turnoId === activeShift.id &&
+    shiftState.latestCloseRequest.estado === 'rejected'
+      ? shiftState.latestCloseRequest
+      : null;
+  const approvedRequestId = myOpenRequest?.estado === 'approved' ? myOpenRequest.id : null;
 
   useEffect(() => {
     if (hasOwnShift) {
-      setShiftStep('intro');
       setShiftError('');
+      setRequestNotes('');
     }
   }, [hasOwnShift]);
+
+  useEffect(() => {
+    if (approvedRequestId) {
+      setShiftError('');
+      setRejectInvModalOpen(false);
+      setRejectInvReason('');
+    }
+  }, [approvedRequestId]);
 
   const visibleProducts = useMemo(
     () => products.filter((p) => p.activo !== false),
@@ -91,6 +168,16 @@ export default function TpvPage({
       a.localeCompare(b, 'es')
     );
   }, [visibleProducts]);
+
+  const categoryImageByName = useMemo(() => {
+    const map = new Map();
+    for (const c of Array.isArray(categoryList) ? categoryList : []) {
+      if (c?.nombre && c?.imagen) {
+        map.set(String(c.nombre).trim().toLowerCase(), c.imagen);
+      }
+    }
+    return map;
+  }, [categoryList]);
 
   const activeCat = selectedCat === 'Todas' || categories.includes(selectedCat) ? selectedCat : 'Todas';
 
@@ -130,16 +217,6 @@ export default function TpvPage({
     [products]
   );
 
-  const filteredCheckItems = useMemo(() => {
-    const q = checkSearch.trim().toLowerCase();
-    if (!q) return stockCheckItems;
-    return stockCheckItems.filter(
-      (p) =>
-        p.producto.toLowerCase().includes(q) ||
-        (p.categoria || '').toLowerCase().includes(q)
-    );
-  }, [stockCheckItems, checkSearch]);
-
   const isValidCountValue = (raw) => {
     if (raw === undefined || raw === null) return false;
     const trimmed = String(raw).trim();
@@ -148,33 +225,7 @@ export default function TpvPage({
     return Number.isFinite(num) && num >= 0;
   };
 
-  const allStockMatches =
-    stockCheckItems.length === 0 ||
-    stockCheckItems.every((p) => {
-      if (!isValidCountValue(countedMap[p.id])) return false;
-      const diff = Math.round((Number(countedMap[p.id]) - Number(p.stock) + Number.EPSILON) * 1000) / 1000;
-      return diff === 0;
-    });
-
-  const hasMismatch = stockCheckItems.some((p) => {
-    if (!isValidCountValue(countedMap[p.id])) return false;
-    const diff = Math.round((Number(countedMap[p.id]) - Number(p.stock) + Number.EPSILON) * 1000) / 1000;
-    return diff !== 0;
-  });
-
-  const trimmedInitialCash = String(fondoInicial ?? '').trim();
-  const parsedInitialCash = trimmedInitialCash === '' ? 0 : Number(trimmedInitialCash);
-  const cashStartValid = Number.isFinite(parsedInitialCash) && parsedInitialCash >= 0;
-  const allStockChecked = allStockMatches && cashStartValid;
-
-  const missingCount = stockCheckItems.filter((p) => !isValidCountValue(countedMap[p.id])).length;
-
-  const updateCountedQty = (id, value) => {
-    if (shiftError) setShiftError('');
-    setCountedMap((prev) => ({ ...prev, [id]: value }));
-  };
-
-  const handleAcceptStartShift = async (e) => {
+  const handleRequestStartShift = async (e) => {
     e.preventDefault();
     setShiftError('');
     setStartingShift(true);
@@ -182,7 +233,6 @@ export default function TpvPage({
       const freshShiftState = await onRefreshShift?.();
       const latestActive = freshShiftState?.activeShift ?? activeShift;
       if (latestActive && latestActive.userId === currentUser?.id) {
-        setShiftStep('intro');
         setShiftError('');
         return;
       }
@@ -193,43 +243,60 @@ export default function TpvPage({
         return;
       }
 
-      setCountedMap({});
-      setFondoInicial('0');
-      setCheckSearch('');
-      setCheckNotes('');
-      setShiftStep('check');
+      await onRequestStartShift?.({ notas: requestNotes.trim() });
+      setRequestNotes('');
     } catch (err) {
       await onRefreshShift?.();
-      setShiftError(err.message || 'No se pudo iniciar el turno.');
+      setShiftError(err.message || 'No se pudo enviar la solicitud de inicio de turno.');
     } finally {
       setStartingShift(false);
     }
   };
 
-  const handleConfirmInventoryCheck = async (e) => {
-    e.preventDefault();
-    if (!allStockChecked) return;
+  const handleCancelMyRequest = async () => {
+    if (!myOpenRequest?.id) return;
     setShiftError('');
-    setStartingShift(true);
+    setCancellingRequest(true);
     try {
-      const countedItems = stockCheckItems.map((p) => ({
-        id: p.id,
-        cantidadContada: Number(countedMap[p.id])
-      }));
-      await onStartShift({
-        countedItems,
-        fondoInicial: parsedInitialCash,
-        chequeoNotas: checkNotes.trim()
-      });
-      setShiftStep('intro');
-      setCountedMap({});
-      setFondoInicial('0');
-      setCheckNotes('');
+      await onCancelShiftRequest?.(myOpenRequest.id);
     } catch (err) {
       await onRefreshShift?.();
-      setShiftError(err.message || 'No se pudo iniciar el turno.');
+      setShiftError(err.message || 'No se pudo cancelar la solicitud.');
     } finally {
-      setStartingShift(false);
+      setCancellingRequest(false);
+    }
+  };
+
+  const handleAcceptInventory = async () => {
+    if (!myOpenRequest?.id) return;
+    setShiftError('');
+    setRespondingInventory(true);
+    try {
+      await onAcceptAssignedInventory?.(myOpenRequest.id);
+    } catch (err) {
+      await onRefreshShift?.();
+      setShiftError(err.message || 'No se pudo aceptar el inventario e iniciar el turno.');
+    } finally {
+      setRespondingInventory(false);
+    }
+  };
+
+  const handleConfirmRejectInventory = async (e) => {
+    e.preventDefault();
+    if (!myOpenRequest?.id) return;
+    setShiftError('');
+    setRespondingInventory(true);
+    try {
+      await onRejectAssignedInventory?.(myOpenRequest.id, {
+        motivo: rejectInvReason.trim()
+      });
+      setRejectInvModalOpen(false);
+      setRejectInvReason('');
+    } catch (err) {
+      await onRefreshShift?.();
+      setShiftError(err.message || 'No se pudo rechazar el inventario.');
+    } finally {
+      setRespondingInventory(false);
     }
   };
 
@@ -244,7 +311,7 @@ export default function TpvPage({
 
   const openEndShiftModal = async () => {
     setEndShiftError('');
-    setEndShiftCash('');
+    setEndShiftBills(createEmptyBillCounts());
     setEndShiftNotes('');
     await onRefreshShift?.();
     setEndShiftModalOpen(true);
@@ -252,34 +319,61 @@ export default function TpvPage({
 
   const endCashCheck = useMemo(() => {
     const expectedTotal = roundCurrency(Number(activeShift?.totalVendido || 0));
-    const trimmed = String(endShiftCash ?? '').trim();
-    if (trimmed === '') {
+    let total = 0;
+    let totalBills = 0;
+    let hasInvalid = false;
+    let hasAnyInput = false;
+    const counts = {};
+
+    for (const denom of CASH_DENOMINATIONS) {
+      const key = String(denom);
+      const raw = String(endShiftBills[key] ?? '').trim();
+      if (raw === '') {
+        counts[key] = 0;
+        continue;
+      }
+      hasAnyInput = true;
+      if (!/^\d+$/.test(raw)) {
+        hasInvalid = true;
+        counts[key] = null;
+        continue;
+      }
+      const qty = Number(raw);
+      if (!Number.isSafeInteger(qty) || qty < 0) {
+        hasInvalid = true;
+        counts[key] = null;
+        continue;
+      }
+      counts[key] = qty;
+      totalBills += qty;
+      total = roundCurrency(total + denom * qty);
+    }
+
+    if (hasInvalid) {
       return {
         expectedTotal,
         entered: null,
+        totalBills,
         diff: null,
-        matches: false
+        matches: false,
+        hasInvalid: true,
+        hasAnyInput,
+        counts
       };
     }
-    const num = Number(trimmed);
-    if (!Number.isFinite(num) || num < 0) {
-      return {
-        expectedTotal,
-        entered: null,
-        diff: null,
-        matches: false
-      };
-    }
-    const entered = roundCurrency(num);
-    const diff = roundCurrency(entered - expectedTotal);
-    const rawDiff = Math.round((entered - expectedTotal + Number.EPSILON) * 100) / 100;
+
+    const rawDiff = Math.round((total - expectedTotal + Number.EPSILON) * 100) / 100;
     return {
       expectedTotal,
-      entered,
+      entered: total,
+      totalBills,
       diff: rawDiff,
-      matches: rawDiff === 0
+      matches: rawDiff === 0,
+      hasInvalid: false,
+      hasAnyInput,
+      counts
     };
-  }, [activeShift, endShiftCash]);
+  }, [activeShift, endShiftBills]);
 
   const recountStats = useMemo(() => {
     let allFilled = true;
@@ -346,40 +440,76 @@ export default function TpvPage({
 
   const handleConfirmEndShift = async (e) => {
     e.preventDefault();
-    if (!endCashCheck.matches) return;
+    if (!endCashCheck.matches || endCashCheck.hasInvalid) return;
     setEndShiftError('');
     setEndingShift(true);
     try {
-      const res = await onEndShift({
-        dineroActual: endCashCheck.entered,
-        notas: endShiftNotes.trim()
-      });
-      setEndShiftModalOpen(false);
-      setEndShiftCash('');
-      setEndShiftNotes('');
-      setShiftError('');
-      setEndShiftResult(res);
+      if (onRequestEndShift) {
+        await onRequestEndShift({
+          dineroActual: endCashCheck.entered,
+          desgloseBilletes: endCashCheck.counts,
+          notas: endShiftNotes.trim()
+        });
+        setEndShiftModalOpen(false);
+        setEndShiftBills(createEmptyBillCounts());
+        setEndShiftNotes('');
+        setShiftError('');
+      } else {
+        const res = await onEndShift({
+          dineroActual: endCashCheck.entered,
+          desgloseBilletes: endCashCheck.counts,
+          notas: endShiftNotes.trim()
+        });
+        setEndShiftModalOpen(false);
+        setEndShiftBills(createEmptyBillCounts());
+        setEndShiftNotes('');
+        setShiftError('');
+        setEndShiftResult(res);
+      }
     } catch (err) {
-      setEndShiftError(err.message || 'No se pudo finalizar el turno.');
+      setEndShiftError(err.message || 'No se pudo enviar la solicitud de cierre de turno.');
     } finally {
       setEndingShift(false);
     }
   };
 
+  const handleCancelMyCloseRequest = async () => {
+    if (!myPendingCloseRequest?.id) return;
+    setCancellingCloseRequest(true);
+    try {
+      await onCancelEndShiftRequest?.(myPendingCloseRequest.id);
+    } finally {
+      setCancellingCloseRequest(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!savingRef.current) {
+      saleRequestIdRef.current = null;
+    }
+  }, [cart, paymentMethod, cashReceived, notes]);
+
   const handleSave = async () => {
-    if (!canSell) return;
+    if (savingRef.current || !canSell) return;
+    savingRef.current = true;
     setSaving(true);
     try {
+      if (!saleRequestIdRef.current) {
+        saleRequestIdRef.current = createClientRequestId();
+      }
       const result = await onCompleteSale({
         items: cart,
         metodoPago: paymentMethod,
         efectivoRecibido: paymentMethod === 'efectivo' ? parsedReceived : null,
-        notas: notes.trim()
+        notas: notes.trim(),
+        clientRequestId: saleRequestIdRef.current
       });
+      saleRequestIdRef.current = null;
       setCashReceived('');
       setNotes('');
       setSaleResult(result);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -406,7 +536,7 @@ export default function TpvPage({
             <CheckCircle2 className="h-8 w-8" />
           </div>
 
-          <div className="rounded-xl bg-slate-50 p-3.5 text-xs text-slate-700 space-y-1">
+          <div className="rounded-xl bg-slate-50 p-3.5 text-xs text-slate-700 space-y-2">
             <p>
               Total vendido en el turno:{' '}
               <strong className="text-slate-900">
@@ -414,6 +544,34 @@ export default function TpvPage({
               </strong>{' '}
               ({endShiftResult.closedShift?.ventasCount || 0} ventas)
             </p>
+            {endShiftResult.closedShift?.desgloseBilletes && (
+              <div className="border-t border-slate-200/80 pt-2 space-y-1.5">
+                <p>
+                  Dinero contado en caja:{' '}
+                  <strong className="text-emerald-700">
+                    {formatMoney(endShiftResult.closedShift.desgloseBilletes.total || 0, config)}
+                  </strong>{' '}
+                  ({endShiftResult.closedShift.desgloseBilletes.totalBilletes || 0}{' '}
+                  {(endShiftResult.closedShift.desgloseBilletes.totalBilletes || 0) === 1
+                    ? 'billete'
+                    : 'billetes'}
+                  )
+                </p>
+                {Array.isArray(endShiftResult.closedShift.desgloseBilletes.billetes) &&
+                  endShiftResult.closedShift.desgloseBilletes.billetes.length > 0 && (
+                    <div className="flex flex-wrap justify-center gap-1.5">
+                      {endShiftResult.closedShift.desgloseBilletes.billetes.map((item) => (
+                        <span
+                          key={item.denominacion}
+                          className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                        >
+                          {item.cantidad} × {formatDenomination(item.denominacion)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap justify-center gap-3">
@@ -443,244 +601,204 @@ export default function TpvPage({
 
   // Pantalla de inicio de turno obligatoria para la Cajera
   if (requiresShiftAcceptance) {
-    if (shiftStep === 'check') {
-      const checkedCount = stockCheckItems.filter((p) => isValidCountValue(countedMap[p.id])).length;
-      const pct = stockCheckItems.length > 0 ? Math.round((checkedCount / stockCheckItems.length) * 100) : 100;
+    if (myOpenRequest?.estado === 'approved') {
+      const assignedInventory = myOpenRequest.inventarioAsignado || null;
+      const assignedItems = Array.isArray(assignedInventory?.items) ? assignedInventory.items : [];
 
       return (
         <>
           {endShiftResultModal}
           <div className="mx-auto max-w-3xl py-4">
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-md space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
-              <div className="flex items-start gap-3">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-blue-600 text-white shadow-md">
-                  <ClipboardCheck className="h-6 w-6" />
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-md space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-blue-600 text-white shadow-md">
+                    <ClipboardCheck className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      Inventario asignado para tu turno
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Asignado por{' '}
+                      <strong className="text-slate-700">
+                        {myOpenRequest.revisadoPor || assignedInventory?.asignadoPor || 'Administrador'}
+                      </strong>
+                      {myOpenRequest.revisadoEn ? ` el ${formatDateEs(myOpenRequest.revisadoEn)}` : ''}. Revisa el reconteo de inventario (solo lectura) y confirma si lo aceptas o lo rechazas.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    Chequeo de Inventario Inicial
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Ingresa manualmente la cantidad de unidades reales que hay por cada artículo con stock actual.
-                  </p>
-                </div>
-              </div>
 
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
-                  Contados: {checkedCount} de {stockCheckItems.length}
-                </span>
                 <button
                   type="button"
                   onClick={async () => {
                     setShiftError('');
                     await onRefreshShift?.();
                   }}
-                  title="Actualizar stock actual del sistema sin borrar tus cantidades"
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   Actualizar
                 </button>
               </div>
-            </div>
 
-            {/* Progress bar */}
-            <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-              <div
-                style={{ width: `${pct}%` }}
-                className="h-full rounded-full bg-gradient-to-r from-violet-600 to-emerald-500 transition-all duration-200"
-              />
-            </div>
+              {shiftError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-semibold text-rose-700"
+                >
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+                  <span>{shiftError}</span>
+                </div>
+              )}
 
-            {shiftError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-semibold text-rose-700"
-              >
-                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
-                <span>{shiftError}</span>
+              {/* Resumen solo lectura */}
+              <div className="grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-4 text-xs sm:grid-cols-3">
+                <div>
+                  <p className="text-slate-500">Artículos en inventario</p>
+                  <p className="mt-0.5 text-base font-extrabold text-slate-900">
+                    {assignedInventory?.totalArticulos ?? assignedItems.length}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Total de unidades</p>
+                  <p className="mt-0.5 text-base font-extrabold text-violet-700">
+                    {assignedInventory?.totalUnidades ?? 0}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Fondo inicial de caja</p>
+                  <p className="mt-0.5 text-base font-extrabold text-emerald-700">
+                    {formatMoney(myOpenRequest.fondoInicial || 0, config)}
+                  </p>
+                </div>
               </div>
-            )}
 
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={checkSearch}
-                onChange={(e) => setCheckSearch(e.target.value)}
-                placeholder="Buscar artículo en el chequeo..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-10 pr-4 text-sm text-slate-800 focus:border-violet-500 focus:bg-white focus:outline-none"
-              />
-            </div>
+              {myOpenRequest.notasAdmin && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900">
+                  <span className="font-bold">Observaciones del Administrador: </span>
+                  {myOpenRequest.notasAdmin}
+                </div>
+              )}
 
-            <form onSubmit={handleConfirmInventoryCheck} className="space-y-4">
-              {stockCheckItems.length > 0 ? (
+              {/* Listado completo del reconteo de inventario en modo solo lectura */}
+              {assignedItems.length > 0 ? (
                 <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
-                  {filteredCheckItems.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-slate-400">
-                      No hay artículos que coincidan con la búsqueda.
-                    </p>
-                  ) : (
-                    filteredCheckItems.map((p) => {
-                      const rawVal = countedMap[p.id] ?? '';
-                      const valid = isValidCountValue(rawVal);
-                      const countedNum = valid ? Number(rawVal) : null;
-                      const diff = valid ? Math.round((countedNum - Number(p.stock) + Number.EPSILON) * 1000) / 1000 : null;
-
-                      return (
-                        <div
-                          key={p.id}
-                          className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition ${
-                            valid
-                              ? diff === 0
-                                ? 'bg-emerald-50/40'
-                                : 'bg-amber-50/50'
-                              : 'hover:bg-slate-50'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-100 text-xs font-bold text-slate-400">
-                              {p.imagen ? (
-                                <img src={p.imagen} alt={p.producto} className="h-full w-full object-cover" />
-                              ) : (
-                                initialsOf(p.producto)
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-slate-900">{p.producto}</p>
-                              <p className="text-xs text-slate-500">
-                                {p.categoria ? `${p.categoria} · ` : ''}
-                                Sistema: <strong>{p.stock} {p.unidad || 'ud.'}</strong>
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2.5 shrink-0">
-                            {valid && (
-                              <span
-                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                                  diff === 0
-                                    ? 'bg-emerald-100 text-emerald-700'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {diff === 0 ? 'Coincide' : `Dif: ${diff > 0 ? `+${diff}` : diff}`}
-                              </span>
-                            )}
-
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                required
-                                value={rawVal}
-                                onChange={(e) => updateCountedQty(p.id, e.target.value)}
-                                placeholder="Cantidad"
-                                aria-label={`Cantidad contada de ${p.producto}`}
-                                className="w-28 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-right text-sm font-bold text-slate-900 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-                              />
-                              <span className="w-8 text-xs font-medium text-slate-500">
-                                {p.unidad || 'ud.'}
-                              </span>
-                            </div>
-                          </div>
+                  {assignedItems.map((item) => (
+                    <div
+                      key={item.id || item.producto}
+                      className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-100 text-xs font-bold text-slate-400">
+                          {item.imagen ? (
+                            <img src={item.imagen} alt={item.producto} className="h-full w-full object-cover" />
+                          ) : (
+                            initialsOf(item.producto)
+                          )}
                         </div>
-                      );
-                    })
-                  )}
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-slate-900">{item.producto}</p>
+                          <p className="text-xs text-slate-500">
+                            {item.categoria ? `${item.categoria} · ` : ''}
+                            {formatMoney(item.precio, config)} / {item.unidad || 'ud.'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        <span className="rounded-xl bg-violet-50 px-3 py-1.5 text-sm font-extrabold text-violet-800">
+                          {item.cantidadAsignada} {item.unidad || 'ud.'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-4 text-xs text-slate-600">
-                  No hay artículos con stock actual para contar. Ingresa el monto de dinero de inicio de caja para abrir el turno.
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-center text-xs text-slate-600">
+                  No hay artículos con inventario asignado en este reconteo.
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="shift-initial-cash" className="block text-xs font-semibold text-slate-700">
-                    Monto de dinero de inicio de caja ({config?.currencySymbol || 'CUP'}) — desde 0
-                  </label>
-                  <input
-                    id="shift-initial-cash"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={fondoInicial}
-                    onChange={(e) => {
-                      if (shiftError) setShiftError('');
-                      setFondoInicial(e.target.value);
-                    }}
-                    placeholder="0"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-                  />
-                  {!cashStartValid && (
-                    <p className="mt-1 text-xs font-semibold text-amber-700">
-                      Para iniciar el turno debe haber al menos 0 {config?.currencySymbol || 'CUP'} en el inicio de caja.
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Observaciones del chequeo (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={140}
-                    value={checkNotes}
-                    onChange={(e) => setCheckNotes(e.target.value)}
-                    placeholder="Ej: Todo completo y verificado..."
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {missingCount > 0 && (
-                <p className="text-xs font-medium text-slate-500">
-                  Falta ingresar la cantidad en {missingCount} {missingCount === 1 ? 'artículo' : 'artículos'}.
-                </p>
-              )}
-
-              {hasMismatch && (
-                <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <span>
-                    El conteo físico debe coincidir exactamente con el inventario del sistema en todos los artículos para poder iniciar el turno.
-                  </span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              {/* Solo dos opciones: Rechazar inventario o Aceptar inventario */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
                 <button
                   type="button"
+                  disabled={respondingInventory}
                   onClick={() => {
-                    setShiftStep('intro');
-                    setShiftError('');
+                    setRejectInvReason('');
+                    setRejectInvModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-5 py-2.5 text-sm font-bold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <ArrowLeft className="h-4 w-4" />
-                  Volver
+                  <XCircle className="h-5 w-5" />
+                  Rechazar inventario
                 </button>
 
                 <button
-                  type="submit"
-                  disabled={!allStockChecked || startingShift}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-emerald-600/20 transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45"
+                  type="button"
+                  disabled={respondingInventory}
+                  onClick={handleAcceptInventory}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-6 py-2.5 text-sm font-bold text-white shadow-md shadow-emerald-600/20 transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <PlayCircle className="h-5 w-5" />
-                  {startingShift ? 'Iniciando turno...' : 'Confirmar chequeo e Iniciar Turno'}
+                  <CheckCircle2 className="h-5 w-5" />
+                  {respondingInventory ? 'Abriendo turno...' : 'Aceptar inventario'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <Modal
+            open={rejectInvModalOpen}
+            onClose={() => {
+              if (!respondingInventory) setRejectInvModalOpen(false);
+            }}
+            title="Rechazar inventario asignado"
+            subtitle="Se notificará al Administrador para que revise y vuelva a asignar el inventario."
+            maxWidth="max-w-md"
+          >
+            <form onSubmit={handleConfirmRejectInventory} className="space-y-4">
+              <div>
+                <label htmlFor="reject-inv-reason" className="block text-xs font-semibold text-slate-700">
+                  Motivo del rechazo (opcional)
+                </label>
+                <input
+                  id="reject-inv-reason"
+                  type="text"
+                  maxLength={180}
+                  value={rejectInvReason}
+                  onChange={(e) => setRejectInvReason(e.target.value)}
+                  placeholder="Ej: Faltan 2 unidades de agua en el estante..."
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={respondingInventory}
+                  onClick={() => setRejectInvModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                >
+                  Volver
+                </button>
+                <button
+                  type="submit"
+                  disabled={respondingInventory}
+                  className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {respondingInventory ? 'Enviando...' : 'Confirmar rechazo'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
         </>
       );
     }
+
+    const isPendingApproval = myOpenRequest?.estado === 'pending';
+    const wasLastRejected = !myOpenRequest && myLatestRequest?.estado === 'rejected';
+    const waitingAfterInventoryRejection = Boolean(isPendingApproval && myOpenRequest?.rechazoCajera);
 
     return (
       <>
@@ -688,14 +806,32 @@ export default function TpvPage({
         <div className="mx-auto max-w-lg py-8">
         <div className="rounded-2xl border border-slate-200/80 bg-white p-7 shadow-md">
           <div className="flex flex-col items-center text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-blue-600 text-white shadow-lg shadow-violet-600/25">
-              <Clock className="h-7 w-7" />
+            <div
+              className={`flex h-14 w-14 items-center justify-center rounded-2xl text-white shadow-lg ${
+                isPendingApproval
+                  ? 'bg-gradient-to-br from-amber-500 to-orange-500 shadow-amber-500/25'
+                  : 'bg-gradient-to-br from-violet-600 to-blue-600 shadow-violet-600/25'
+              }`}
+            >
+              {isPendingApproval ? <Hourglass className="h-7 w-7" /> : <Clock className="h-7 w-7" />}
             </div>
             <h2 className="mt-4 text-xl font-bold text-slate-900">
-              Inicio de Turno en Caja
+              {isPendingApproval ? 'Esperando asignación de inventario' : 'Inicio de Turno en Caja'}
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Hola, <strong className="text-slate-800">{currentUser.nombre} {currentUser.apellido}</strong>. Para poder operar la caja y realizar ventas, primero debes aceptar el inicio de tu turno.
+              {waitingAfterInventoryRejection ? (
+                <>
+                  Rechazaste el inventario anterior. Esperando a que el <strong className="text-slate-800">Administrador</strong> revise el reconteo y te asigne nuevamente el inventario.
+                </>
+              ) : isPendingApproval ? (
+                <>
+                  Tu solicitud de inicio de turno fue enviada al <strong className="text-slate-800">Administrador</strong>. Esta pantalla te mostrará el reconteo de inventario en cuanto te sea asignado.
+                </>
+              ) : (
+                <>
+                  Hola, <strong className="text-slate-800">{currentUser.nombre} {currentUser.apellido}</strong>. Pulsa <strong className="text-slate-800">Comenzar turno</strong> para enviar una solicitud al Administrador y recibir tu inventario inicial.
+                </>
+              )}
             </p>
           </div>
 
@@ -709,28 +845,102 @@ export default function TpvPage({
             </div>
           )}
 
-          <form onSubmit={handleAcceptStartShift} className="mt-6 space-y-3">
-            <button
-              type="submit"
-              disabled={startingShift}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-5 py-3 text-sm font-bold text-white shadow-md shadow-violet-600/25 transition hover:opacity-95 disabled:opacity-50"
-            >
-              <PlayCircle className="h-5 w-5" />
-              {startingShift ? 'Iniciando turno...' : 'Aceptar e Iniciar Turno'}
-            </button>
+          {wasLastRejected && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/80 p-3.5 text-xs text-rose-800">
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div className="space-y-0.5">
+                <p className="font-bold">
+                  Tu última solicitud fue rechazada por {myLatestRequest.revisadoPor || 'Administrador'}
+                </p>
+                {myLatestRequest.revisadoEn && (
+                  <p className="text-rose-700/90">{formatDateEs(myLatestRequest.revisadoEn)}</p>
+                )}
+                {myLatestRequest.notasAdmin && (
+                  <p className="font-medium text-rose-900">Motivo: {myLatestRequest.notasAdmin}</p>
+                )}
+              </div>
+            </div>
+          )}
 
-            <button
-              type="button"
-              onClick={async () => {
-                setShiftError('');
-                await onRefreshShift?.();
-              }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Comprobar estado del turno
-            </button>
-          </form>
+          {isPendingApproval ? (
+            <div className="mt-6 space-y-3">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">Estado de la solicitud</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-200/80 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-600" />
+                    Pendiente
+                  </span>
+                </div>
+                <p className="text-amber-800">
+                  Enviada el {formatDateEs(myOpenRequest.creadoEn)}
+                </p>
+                {myOpenRequest.notasCajero && (
+                  <p className="text-amber-800">Nota: &ldquo;{myOpenRequest.notasCajero}&rdquo;</p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  setShiftError('');
+                  await onRefreshShift?.();
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Comprobar estado de la solicitud
+              </button>
+
+              <button
+                type="button"
+                disabled={cancellingRequest}
+                onClick={handleCancelMyRequest}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+              >
+                <XCircle className="h-3.5 w-3.5" />
+                {cancellingRequest ? 'Cancelando...' : 'Cancelar solicitud'}
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleRequestStartShift} className="mt-6 space-y-3">
+              <div>
+                <label htmlFor="shift-request-note" className="block text-xs font-semibold text-slate-700">
+                  Nota para el Administrador (opcional)
+                </label>
+                <input
+                  id="shift-request-note"
+                  type="text"
+                  maxLength={180}
+                  value={requestNotes}
+                  onChange={(e) => setRequestNotes(e.target.value)}
+                  placeholder="Ej: Lista para abrir turno de la tarde..."
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 focus:border-violet-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={startingShift}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-5 py-3 text-sm font-bold text-white shadow-md shadow-violet-600/25 transition hover:opacity-95 disabled:opacity-50"
+              >
+                <Send className="h-4 w-4" />
+                {startingShift ? 'Enviando solicitud...' : 'Comenzar turno'}
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  setShiftError('');
+                  await onRefreshShift?.();
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Comprobar estado del turno
+              </button>
+            </form>
+          )}
         </div>
       </div>
       </>
@@ -769,14 +979,80 @@ export default function TpvPage({
               Reconteo de inventario
             </button>
 
+            {myPendingCloseRequest ? (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3.5 py-2 text-xs font-bold text-amber-900">
+                <Hourglass className="h-4 w-4 text-amber-700" />
+                Cierre pendiente de aprobación
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={openEndShiftModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700"
+              >
+                <StopCircle className="h-4 w-4" />
+                Finalizar turno
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {myPendingCloseRequest && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900">
+          <div className="flex items-start gap-2.5">
+            <Hourglass className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-bold">
+                Solicitud de cierre enviada al Administrador · Cuadre:{' '}
+                {formatMoney(myPendingCloseRequest.dineroContado, config)} (
+                {myPendingCloseRequest.desgloseBilletes?.totalBilletes || 0} billetes)
+              </p>
+              <p className="text-amber-800">
+                Enviada el {formatDateEs(myPendingCloseRequest.creadoEn)}. El turno se cerrará automáticamente cuando el Administrador apruebe el cuadre.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={openEndShiftModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700"
+              onClick={() => onRefreshShift?.()}
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
             >
-              <StopCircle className="h-4 w-4" />
-              Finalizar turno
+              <RefreshCw className="h-3.5 w-3.5" />
+              Actualizar
             </button>
+            <button
+              type="button"
+              disabled={cancellingCloseRequest}
+              onClick={handleCancelMyCloseRequest}
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              {cancellingCloseRequest ? 'Cancelando...' : 'Cancelar cierre'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {myRejectedCloseRequest && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+          <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <div>
+            <p className="font-bold">
+              Tu solicitud de cierre fue rechazada por{' '}
+              {myRejectedCloseRequest.revisadoPor || 'Administrador'} (
+              {formatDateEs(myRejectedCloseRequest.revisadoEn || myRejectedCloseRequest.actualizadoEn)})
+            </p>
+            {myRejectedCloseRequest.notasAdmin && (
+              <p className="mt-0.5 font-medium text-rose-900">
+                Motivo: {myRejectedCloseRequest.notasAdmin}
+              </p>
+            )}
+            <p className="mt-0.5 text-rose-700">
+              Verifica el cuadre de caja y vuelve a pulsar <strong>Finalizar turno</strong> cuando esté listo.
+            </p>
           </div>
         </div>
       )}
@@ -798,20 +1074,30 @@ export default function TpvPage({
 
             {categories.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
-                {['Todas', ...categories].map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setSelectedCat(cat)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                      activeCat === cat
-                        ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-sm'
-                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
+                {['Todas', ...categories].map((cat) => {
+                  const catImg = cat !== 'Todas' ? categoryImageByName.get(cat.trim().toLowerCase()) : null;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCat(cat)}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                        activeCat === cat
+                          ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-sm'
+                          : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {catImg && (
+                        <img
+                          src={catImg}
+                          alt={cat}
+                          className="h-5 w-5 rounded-full object-cover ring-1 ring-white/50"
+                        />
+                      )}
+                      {cat}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1360,12 +1646,12 @@ export default function TpvPage({
         onClose={() => setEndShiftModalOpen(false)}
         title="Finalizar turno"
         subtitle={activeShift ? `Cajera / Responsable: ${activeShift.nombreCompleto}` : ''}
-        maxWidth="max-w-md"
+        maxWidth="max-w-3xl"
       >
         {activeShift && (
           <form onSubmit={handleConfirmEndShift} className="space-y-4">
             <p className="text-xs text-slate-500">
-              Inserta el dinero actual en caja. Debe coincidir exactamente con el total de ventas registradas en el sistema durante el turno para poder finalizarlo.
+              Inserta la cantidad de billetes por denominación que hay en caja. Al confirmar, se enviará una solicitud de cierre al Administrador con el cuadre completo de caja para su aprobación.
             </p>
 
             {endShiftError && (
@@ -1390,14 +1676,150 @@ export default function TpvPage({
               </div>
             </div>
 
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="end-shift-cash" className="block text-xs font-semibold text-slate-700">
-                  Dinero actual en caja ({config?.currencySymbol || 'CUP'}) <span className="text-rose-500">*</span>
-                </label>
-                {endCashCheck.entered !== null && (
+            {Array.isArray(activeShift.reconteos) && activeShift.reconteos.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                  Reconteo de artículos listo ({formatDateEs(activeShift.reconteos[0].fecha)}) · Se incluirá en Artículos entregados.
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-900">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+                  Aún no has hecho el Reconteo de inventario de este turno.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEndShiftModalOpen(false);
+                    openRecountModal();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-violet-700"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5" />
+                  Hacer reconteo ahora
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <Banknote className="h-4 w-4 text-emerald-600" />
+                  Desglose de billetes en caja ({config?.currencySymbol || 'CUP'})
+                </span>
+                {endCashCheck.hasAnyInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (endShiftError) setEndShiftError('');
+                      setEndShiftBills(createEmptyBillCounts());
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Limpiar cantidades
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {CASH_DENOMINATIONS.map((denom) => {
+                  const key = String(denom);
+                  const rawVal = endShiftBills[key] ?? '';
+                  const trimmed = String(rawVal).trim();
+                  const isInvalid = trimmed !== '' && !/^\d+$/.test(trimmed);
+                  const qty = !isInvalid && trimmed !== '' ? Number(trimmed) : 0;
+                  const subtotal = roundCurrency(denom * qty);
+
+                  return (
+                    <div
+                      key={denom}
+                      className={`flex items-center gap-2 overflow-hidden rounded-xl border px-2.5 py-2 transition ${
+                        isInvalid
+                          ? 'border-rose-300 bg-rose-50/70'
+                          : qty > 0
+                            ? 'border-violet-200 bg-violet-50/50'
+                            : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <label
+                        htmlFor={`end-shift-bill-${denom}`}
+                        className="shrink-0"
+                      >
+                        <span className="inline-flex w-[4.25rem] justify-end rounded-lg bg-slate-100 px-2 py-1 font-mono text-xs font-extrabold text-slate-900">
+                          {formatDenomination(denom)}
+                        </span>
+                      </label>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="text-[11px] font-semibold text-slate-400">×</span>
+                        <input
+                          id={`end-shift-bill-${denom}`}
+                          type="number"
+                          min="0"
+                          step="1"
+                          inputMode="numeric"
+                          value={rawVal}
+                          onWheel={(e) => e.currentTarget.blur()}
+                          onChange={(e) => {
+                            if (endShiftError) setEndShiftError('');
+                            const nextVal = e.target.value;
+                            setEndShiftBills((prev) => ({ ...prev, [key]: nextVal }));
+                          }}
+                          placeholder="0"
+                          aria-label={`Cantidad de billetes de ${denom}`}
+                          className={`w-[4.25rem] rounded-lg border px-2 py-1 text-right text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 ${
+                            isInvalid
+                              ? 'border-rose-400 bg-white focus:border-rose-500 focus:ring-rose-500/20'
+                              : 'border-slate-300 bg-white focus:border-violet-500 focus:ring-violet-500/20'
+                          }`}
+                        />
+                      </div>
+
+                      <span
+                        className={`min-w-0 flex-1 text-right text-xs font-bold tabular-nums whitespace-nowrap ${
+                          qty > 0 ? 'text-violet-700' : 'text-slate-400'
+                        }`}
+                      >
+                        {formatMoney(subtotal, config)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              className={`rounded-xl border p-3.5 ${
+                endCashCheck.hasInvalid
+                  ? 'border-rose-200 bg-rose-50/70'
+                  : endCashCheck.matches
+                    ? 'border-emerald-200 bg-emerald-50/70'
+                    : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-600">
+                    Total dinero en caja ({endCashCheck.totalBills}{' '}
+                    {endCashCheck.totalBills === 1 ? 'billete' : 'billetes'})
+                  </p>
+                  <p className="mt-0.5 text-xl font-extrabold text-slate-900">
+                    {endCashCheck.entered !== null
+                      ? formatMoney(endCashCheck.entered, config)
+                      : '—'}
+                  </p>
+                </div>
+
+                {endCashCheck.hasInvalid ? (
+                  <span className="rounded-full bg-rose-100 px-3 py-1 text-xs font-bold text-rose-700">
+                    Cantidad inválida
+                  </span>
+                ) : (
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${
                       endCashCheck.matches
                         ? 'bg-emerald-100 text-emerald-700'
                         : 'bg-rose-100 text-rose-700'
@@ -1409,25 +1831,16 @@ export default function TpvPage({
                   </span>
                 )}
               </div>
-              <input
-                id="end-shift-cash"
-                type="number"
-                min="0"
-                step="0.01"
-                required
-                value={endShiftCash}
-                onChange={(e) => {
-                  if (endShiftError) setEndShiftError('');
-                  setEndShiftCash(e.target.value);
-                }}
-                placeholder={`Ej: ${endCashCheck.expectedTotal.toFixed(2)}`}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-              />
-              {endCashCheck.entered !== null && !endCashCheck.matches && (
-                <p className="mt-1 text-xs font-semibold text-rose-700">
-                  El dinero actual en caja debe coincidir exactamente con el total de ventas ({formatMoney(endCashCheck.expectedTotal, config)}).
+
+              {endCashCheck.hasInvalid ? (
+                <p className="mt-1.5 text-xs font-semibold text-rose-700">
+                  Las cantidades de billetes deben ser números enteros mayores o iguales a 0.
                 </p>
-              )}
+              ) : !endCashCheck.matches ? (
+                <p className="mt-1.5 text-xs font-semibold text-rose-700">
+                  El total contado en caja debe coincidir exactamente con el total de ventas ({formatMoney(endCashCheck.expectedTotal, config)}).
+                </p>
+              ) : null}
             </div>
 
             <div>
@@ -1454,10 +1867,11 @@ export default function TpvPage({
               </button>
               <button
                 type="submit"
-                disabled={!endCashCheck.matches || endingShift}
-                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
+                disabled={!endCashCheck.matches || endCashCheck.hasInvalid || endingShift}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {endingShift ? 'Cerrando turno...' : 'Confirmar Finalizar turno'}
+                <Send className="h-3.5 w-3.5" />
+                {endingShift ? 'Enviando solicitud...' : 'Enviar solicitud de cierre'}
               </button>
             </div>
           </form>

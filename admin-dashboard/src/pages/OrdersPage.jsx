@@ -1,21 +1,51 @@
-import { useState, useMemo } from 'react';
-import { Download, RefreshCw, StopCircle, Clock, Plus, Trash2, AlertCircle, Filter, X } from 'lucide-react';
+import { useState, useMemo, useRef } from 'react';
+import { RefreshCw, Clock, Plus, Trash2, AlertCircle, Filter, X, Calendar } from 'lucide-react';
 import SalesTable from '../components/dashboard/SalesTable';
 import ShiftElapsedClock from '../components/ui/ShiftElapsedClock';
 import Modal from '../components/ui/Modal';
 import { formatDateEs, formatMoney, roundCurrency } from '../utils/format';
+
+function toLocalDateKey(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getTodayDateKey() {
+  return toLocalDateKey(new Date().toISOString());
+}
+
+function formatDateKeyEs(dateKey) {
+  if (!dateKey) return '';
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  return new Date(y, m - 1, d).toLocaleDateString('es-ES', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric'
+  });
+}
+
+function formatTimeEs(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+}
 
 export default function OrdersPage({
   sales,
   products = [],
   config,
   shiftState,
-  onEndShift,
   onEditSale,
   onRefresh
 }) {
   const activeShift = shiftState?.activeShift;
   const shiftHistory = shiftState?.history || [];
+  const dateInputRef = useRef(null);
 
   const allShifts = useMemo(
     () => [
@@ -25,33 +55,60 @@ export default function OrdersPage({
     [activeShift, shiftHistory]
   );
 
+  const [selectedDate, setSelectedDate] = useState('');
   const [selectedShiftId, setSelectedShiftId] = useState('');
+
+  const shiftsForSelectedDate = useMemo(() => {
+    if (!selectedDate) return allShifts;
+    return allShifts.filter(
+      (sh) =>
+        toLocalDateKey(sh.fechaInicio) === selectedDate ||
+        (sh.fechaFin && toLocalDateKey(sh.fechaFin) === selectedDate)
+    );
+  }, [allShifts, selectedDate]);
+
+  const visibleHistoryShifts = useMemo(() => {
+    if (!selectedDate) return shiftHistory.slice(0, 10);
+    return shiftsForSelectedDate;
+  }, [selectedDate, shiftHistory, shiftsForSelectedDate]);
 
   const selectedShift = useMemo(
     () => allShifts.find((sh) => sh.id === selectedShiftId) || null,
     [allShifts, selectedShiftId]
   );
 
+  const isDateFilterActive = Boolean(selectedDate);
   const isShiftFilterActive = Boolean(selectedShiftId);
+  const isAnyFilterActive = isDateFilterActive || isShiftFilterActive;
 
   const visibleSales = useMemo(() => {
-    if (!isShiftFilterActive) return sales;
-    if (selectedShiftId === '__none__') return [];
-    return sales.filter((s) => s.turnoId === selectedShiftId);
-  }, [sales, isShiftFilterActive, selectedShiftId]);
+    if (isShiftFilterActive) {
+      return sales.filter((s) => s.turnoId === selectedShiftId);
+    }
+    if (isDateFilterActive) {
+      const shiftIdsOfDay = new Set(shiftsForSelectedDate.map((sh) => sh.id));
+      return sales.filter(
+        (s) =>
+          (s.turnoId && shiftIdsOfDay.has(s.turnoId)) ||
+          toLocalDateKey(s.fecha) === selectedDate
+      );
+    }
+    return sales;
+  }, [sales, isShiftFilterActive, selectedShiftId, isDateFilterActive, selectedDate, shiftsForSelectedDate]);
 
   const totalAmount = visibleSales.reduce(
     (sum, s) => roundCurrency(sum + Number(s.total || 0)),
     0
   );
 
-  const handleToggleShiftFilter = () => {
-    if (isShiftFilterActive) {
-      setSelectedShiftId('');
-      return;
-    }
-    const defaultId = activeShift?.id || shiftHistory[0]?.id || '__none__';
-    setSelectedShiftId(defaultId);
+  const handleDateChange = (nextDate) => {
+    setSelectedDate(nextDate);
+    setSelectedShiftId('');
+  };
+
+  const handleClearFilters = () => {
+    setSelectedDate('');
+    setSelectedShiftId('');
   };
 
   const [editingSale, setEditingSale] = useState(null);
@@ -190,40 +247,70 @@ export default function OrdersPage({
         <div className="flex flex-wrap items-center gap-6">
           <div>
             <p className="text-xs font-medium text-slate-500">
-              {isShiftFilterActive ? 'Ventas del turno' : 'Ventas guardadas'}
+              {isShiftFilterActive
+                ? 'Ventas del turno'
+                : isDateFilterActive
+                  ? 'Ventas del día'
+                  : 'Ventas guardadas'}
             </p>
             <p className="text-2xl font-bold text-slate-900">{visibleSales.length}</p>
           </div>
           <div className="hidden h-8 w-px bg-slate-200 sm:block" />
           <div>
             <p className="text-xs font-medium text-slate-500">
-              {isShiftFilterActive ? 'Importe del turno' : 'Importe acumulado'}
+              {isShiftFilterActive
+                ? 'Importe del turno'
+                : isDateFilterActive
+                  ? 'Importe del día'
+                  : 'Importe acumulado'}
             </p>
             <p className="text-2xl font-bold text-violet-700">{formatMoney(totalAmount, config)}</p>
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <a
-            href="/api/export/ventas.csv"
-            download
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            onClick={() => dateInputRef.current?.showPicker?.()}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              isDateFilterActive
+                ? 'border-violet-400 bg-violet-50 text-violet-900 shadow-xs'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
           >
-            <Download className="h-4 w-4" />
-            Descargar Excel (.csv)
-          </a>
+            <Calendar className="h-4 w-4 text-violet-600 shrink-0" />
+            <input
+              ref={dateInputRef}
+              type="date"
+              value={selectedDate}
+              onChange={(e) => handleDateChange(e.target.value)}
+              aria-label="Seleccionar día en el almanaque"
+              className="cursor-pointer bg-transparent text-xs font-semibold text-slate-800 focus:outline-none"
+            />
+          </div>
+
           <button
             type="button"
-            onClick={handleToggleShiftFilter}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-              isShiftFilterActive
+            onClick={() => handleDateChange(getTodayDateKey())}
+            className={`inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+              selectedDate === getTodayDateKey()
                 ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm'
                 : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
-            <Filter className="h-4 w-4" />
-            Ventas del turno
+            Hoy
           </button>
+
+          {isAnyFilterActive && (
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              <X className="h-3.5 w-3.5" />
+              Limpiar
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onRefresh}
@@ -235,36 +322,47 @@ export default function OrdersPage({
         </div>
       </div>
 
-      {isShiftFilterActive && (
+      {isAnyFilterActive && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/70 px-4 py-3 text-xs">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="font-bold text-violet-900">Filtro por turno:</span>
-            {allShifts.length > 0 ? (
+            {isDateFilterActive && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-600 px-2.5 py-1 text-[11px] font-bold text-white">
+                <Calendar className="h-3 w-3" />
+                {formatDateKeyEs(selectedDate)}
+              </span>
+            )}
+            <span className="font-bold text-violet-900">
+              {isDateFilterActive ? 'Turnos del día:' : 'Filtro por turno:'}
+            </span>
+            {shiftsForSelectedDate.length > 0 ? (
               <select
                 value={selectedShiftId}
                 onChange={(e) => setSelectedShiftId(e.target.value)}
                 className="rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-violet-500 focus:outline-none"
               >
-                {allShifts.map((sh) => (
+                {isDateFilterActive && (
+                  <option value="">
+                    Todos los turnos del día ({shiftsForSelectedDate.length})
+                  </option>
+                )}
+                {shiftsForSelectedDate.map((sh) => (
                   <option key={sh.id} value={sh.id}>
                     {sh.isCurrentActive ? 'Turno activo — ' : ''}
-                    {sh.nombreCompleto} ({formatDateEs(sh.fechaInicio)})
+                    {sh.nombreCompleto} ({formatTimeEs(sh.fechaInicio)}
+                    {sh.fechaFin ? ` - ${formatTimeEs(sh.fechaFin)}` : ' - en curso'})
                   </option>
                 ))}
               </select>
             ) : (
-              <span className="text-slate-600">No hay turnos registrados todavía.</span>
-            )}
-            {selectedShift && (
-              <span className="text-slate-600">
-                Inicio caja: <strong>{formatMoney(selectedShift.fondoInicial || 0, config)}</strong>
+              <span className="font-medium text-slate-600">
+                No hay turnos registrados en esta fecha.
               </span>
             )}
           </div>
 
           <button
             type="button"
-            onClick={() => setSelectedShiftId('')}
+            onClick={handleClearFilters}
             className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-xs font-semibold text-violet-700 hover:bg-violet-100"
           >
             <X className="h-3.5 w-3.5" />
@@ -276,9 +374,19 @@ export default function OrdersPage({
       {/* Turno activo y registro de turnos */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Clock className="h-4 w-4 text-violet-600" />
-            <h2 className="text-base font-bold text-slate-900">Turnos de Caja</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              {isDateFilterActive
+                ? `Turnos del ${formatDateKeyEs(selectedDate)}`
+                : 'Turnos de Caja'}
+            </h2>
+            {isDateFilterActive && (
+              <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-xs font-bold text-violet-800">
+                {shiftsForSelectedDate.length}{' '}
+                {shiftsForSelectedDate.length === 1 ? 'turno' : 'turnos'}
+              </span>
+            )}
           </div>
 
           {activeShift && (
@@ -290,27 +398,28 @@ export default function OrdersPage({
               <ShiftElapsedClock startedAt={activeShift.fechaInicio} />
               <button
                 type="button"
-                onClick={() => setSelectedShiftId(activeShift.id)}
+                onClick={() => {
+                  setSelectedDate(toLocalDateKey(activeShift.fechaInicio));
+                  setSelectedShiftId(activeShift.id);
+                }}
                 className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 font-semibold text-emerald-800 hover:bg-emerald-100"
               >
                 <Filter className="h-3.5 w-3.5" />
                 Ver ventas
               </button>
-              <button
-                type="button"
-                onClick={() => onEndShift?.({ notas: 'Cerrado por Administrador' })}
-                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 font-bold text-white hover:bg-rose-700"
-              >
-                <StopCircle className="h-3.5 w-3.5" />
-                Finalizar turno
-              </button>
             </div>
           )}
         </div>
 
-        {shiftHistory.length === 0 && !activeShift ? (
-          <p className="text-xs text-slate-400">Aún no se han registrado turnos de caja.</p>
-        ) : shiftHistory.length > 0 ? (
+        {visibleHistoryShifts.length === 0 ? (
+          <p className="text-xs text-slate-400">
+            {isDateFilterActive
+              ? `No se registraron turnos el ${formatDateKeyEs(selectedDate)}.`
+              : activeShift
+                ? 'No hay turnos finalizados todavía.'
+                : 'Aún no se han registrado turnos de caja.'}
+          </p>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[600px] text-left text-xs">
               <thead>
@@ -325,7 +434,7 @@ export default function OrdersPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {shiftHistory.slice(0, 10).map((sh) => {
+                {visibleHistoryShifts.map((sh) => {
                   const chk = sh.chequeoInventario;
                   const chkText = !chk
                     ? '—'
@@ -342,9 +451,18 @@ export default function OrdersPage({
                         isSelected ? 'bg-violet-50' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <td className="py-2.5 pr-3 font-semibold text-slate-800">{sh.nombreCompleto}</td>
+                      <td className="py-2.5 pr-3 font-semibold text-slate-800">
+                        {sh.nombreCompleto}
+                        {sh.isCurrentActive && (
+                          <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                            Activo
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-slate-500">{formatDateEs(sh.fechaInicio)}</td>
-                      <td className="px-3 py-2.5 text-slate-500">{formatDateEs(sh.fechaFin)}</td>
+                      <td className="px-3 py-2.5 text-slate-500">
+                        {sh.fechaFin ? formatDateEs(sh.fechaFin) : 'En curso'}
+                      </td>
                       <td className="px-3 py-2.5 text-right text-slate-700">{formatMoney(sh.fondoInicial || 0, config)}</td>
                       <td className="px-3 py-2.5">
                         <span
@@ -367,7 +485,7 @@ export default function OrdersPage({
               </tbody>
             </table>
           </div>
-        ) : null}
+        )}
       </div>
 
       <SalesTable
@@ -377,8 +495,8 @@ export default function OrdersPage({
         title={
           selectedShift
             ? `Ventas del turno · ${selectedShift.nombreCompleto}`
-            : isShiftFilterActive
-              ? 'Ventas del turno'
+            : isDateFilterActive
+              ? `Ventas del ${formatDateKeyEs(selectedDate)}`
               : 'Historial de Ventas y Tickets PDF'
         }
         onEditSale={onEditSale ? openEditSale : null}

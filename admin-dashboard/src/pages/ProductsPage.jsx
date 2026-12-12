@@ -1,5 +1,5 @@
 import { useState, useRef, useMemo } from 'react';
-import { Search, Pencil, Trash2, ImagePlus } from 'lucide-react';
+import { Search, Pencil, Trash2, ImagePlus, AlertTriangle, RefreshCw } from 'lucide-react';
 import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
 import { formatMoney, initialsOf } from '../utils/format';
@@ -17,6 +17,8 @@ export default function ProductsPage({
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('Todas');
   const [editingId, setEditingId] = useState(null);
+  const [editingVersion, setEditingVersion] = useState(null);
+  const [conflictInfo, setConflictInfo] = useState(null);
   const [quickCatOpen, setQuickCatOpen] = useState(false);
   const [quickCatName, setQuickCatName] = useState('');
 
@@ -36,8 +38,15 @@ export default function ProductsPage({
 
   const fileInputRef = useRef(null);
 
+  const editingProduct = useMemo(
+    () => (editingId ? products.find((p) => p.id === editingId) || null : null),
+    [products, editingId]
+  );
+
   const resetForm = () => {
     setEditingId(null);
+    setEditingVersion(null);
+    setConflictInfo(null);
     setForm({
       producto: '',
       precio: '',
@@ -55,6 +64,8 @@ export default function ProductsPage({
 
   const handleEdit = (p) => {
     setEditingId(p.id);
+    setEditingVersion(Number(p.version ?? 1));
+    setConflictInfo(null);
     setForm({
       producto: p.producto,
       precio: Number(p.precio).toFixed(2),
@@ -92,7 +103,7 @@ export default function ProductsPage({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const ok = await onSaveProduct(editingId, {
+    const payload = {
       producto: form.producto.trim(),
       precio: Number(form.precio),
       precioCosto: form.precioCosto === '' ? '' : Number(form.precioCosto),
@@ -101,11 +112,25 @@ export default function ProductsPage({
       imagen: form.imagen,
       activo: form.activo,
       controlarStock: form.controlarStock,
-      stock: form.controlarStock ? Number(form.stock || 0) : 0,
       stockMinimo: form.controlarStock ? Number(form.stockMinimo || 0) : 0,
       unidad: form.unidad.trim() || 'ud.'
-    });
-    if (ok) resetForm();
+    };
+    if (editingId) {
+      payload.version = editingVersion ?? 1;
+    } else {
+      payload.stock = form.controlarStock ? Number(form.stock || 0) : 0;
+    }
+    const res = await onSaveProduct(editingId, payload);
+    if (res === true || res?.ok) {
+      resetForm();
+    } else if (res?.conflict) {
+      setConflictInfo({
+        message:
+          res.message ||
+          'Este producto fue modificado por otro usuario. Actualiza la información antes de guardar',
+        currentProduct: res.currentProduct || editingProduct || null
+      });
+    }
   };
 
   const handleQuickCatSubmit = async (e) => {
@@ -305,40 +330,77 @@ export default function ProductsPage({
             </label>
 
             {form.controlarStock && (
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600">Stock</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={form.stock}
-                    onChange={(e) => setForm({ ...form, stock: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
-                  />
+              editingId ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
+                    <span className="font-semibold text-slate-600">Stock actual (solo lectura)</span>
+                    <span className="font-bold text-slate-900">
+                      {editingProduct ? editingProduct.stock : form.stock} {form.unidad || 'ud.'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    El stock no se modifica al editar el artículo; usa la sección Inventario para hacer ajustes.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">Mínimo</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={form.stockMinimo}
+                        onChange={(e) => setForm({ ...form, stockMinimo: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">Unidad</label>
+                      <input
+                        type="text"
+                        maxLength={12}
+                        value={form.unidad}
+                        onChange={(e) => setForm({ ...form, unidad: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600">Mínimo</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={form.stockMinimo}
-                    onChange={(e) => setForm({ ...form, stockMinimo: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
-                  />
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">Stock inicial</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={form.stock}
+                      onChange={(e) => setForm({ ...form, stock: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">Mínimo</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={form.stockMinimo}
+                      onChange={(e) => setForm({ ...form, stockMinimo: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">Unidad</label>
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={form.unidad}
+                      onChange={(e) => setForm({ ...form, unidad: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600">Unidad</label>
-                  <input
-                    type="text"
-                    maxLength={12}
-                    value={form.unidad}
-                    onChange={(e) => setForm({ ...form, unidad: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
-                  />
-                </div>
-              </div>
+              )
             )}
           </div>
 
@@ -351,6 +413,45 @@ export default function ProductsPage({
             />
             Mostrar en la pantalla de Caja (TPV)
           </label>
+
+          {editingId &&
+            (conflictInfo ||
+              (editingProduct &&
+                editingVersion !== null &&
+                Number(editingProduct.version ?? 1) !== Number(editingVersion))) && (() => {
+              const latestProduct = conflictInfo?.currentProduct || editingProduct;
+              return (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">
+                        {conflictInfo?.message ||
+                          'Este producto fue modificado por otro usuario. Actualiza la información antes de guardar'}
+                      </p>
+                      {latestProduct && (
+                        <p className="text-[11px] text-amber-800">
+                          Versión actual v{latestProduct.version ?? 1}:{' '}
+                          <span className="font-semibold">{latestProduct.producto}</span> · Venta{' '}
+                          {formatMoney(latestProduct.precio, config)} · Costo{' '}
+                          {formatMoney(latestProduct.precioCosto ?? 0, config)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {latestProduct && (
+                    <button
+                      type="button"
+                      onClick={() => handleEdit(latestProduct)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Recargar datos actuales
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
           <button
             type="submit"

@@ -9,7 +9,8 @@ import {
   Package,
   AlertTriangle,
   Users,
-  LogOut
+  LogOut,
+  BellRing
 } from 'lucide-react';
 import { formatMoney, initialsOf } from '../../utils/format';
 
@@ -21,6 +22,8 @@ export default function Topbar({
   sales,
   products,
   users = [],
+  pendingShiftRequests = [],
+  pendingCloseRequests = [],
   config,
   currentUser,
   onNavigate,
@@ -50,6 +53,11 @@ export default function Topbar({
   const lowStockProducts = canSeeInventory
     ? products.filter((p) => p.controlarStock && p.stock <= (p.stockMinimo ?? 5))
     : [];
+  const adminPendingRequests = isAdmin && Array.isArray(pendingShiftRequests) ? pendingShiftRequests : [];
+  const adminPendingCloseRequests =
+    isAdmin && Array.isArray(pendingCloseRequests) ? pendingCloseRequests : [];
+  const totalPendingSolicitudes = adminPendingRequests.length + adminPendingCloseRequests.length;
+  const totalNotifCount = lowStockProducts.length + totalPendingSolicitudes;
 
   const q = searchQuery.trim().toLowerCase();
   const quickResults = q
@@ -183,9 +191,13 @@ export default function Topbar({
               aria-label="Alertas de inventario"
             >
               <Bell className="h-5 w-5" />
-              {lowStockProducts.length > 0 && (
-                <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white">
-                  {lowStockProducts.length}
+              {totalNotifCount > 0 && (
+                <span
+                  className={`absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white ${
+                    totalPendingSolicitudes > 0 ? 'bg-rose-600' : 'bg-amber-500'
+                  }`}
+                >
+                  {totalNotifCount}
                 </span>
               )}
             </button>
@@ -193,39 +205,85 @@ export default function Topbar({
             {notifOpen && (
               <div className="absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
                 <div className="border-b border-slate-100 px-4 py-3">
-                  <span className="text-sm font-semibold text-slate-900">Alertas de Inventario</span>
+                  <span className="text-sm font-semibold text-slate-900">
+                    {isAdmin ? 'Notificaciones y Solicitudes' : 'Alertas de Inventario'}
+                  </span>
                 </div>
                 <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
-                  {lowStockProducts.length === 0 ? (
+                  {totalNotifCount === 0 ? (
                     <p className="px-4 py-6 text-center text-xs text-slate-500">
-                      Todo el inventario está en niveles normales.
+                      Sin solicitudes ni alertas pendientes.
                     </p>
                   ) : (
-                    lowStockProducts.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          onNavigate('inventory');
-                          setNotifOpen(false);
-                        }}
-                        className="flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-slate-50"
-                      >
-                        <AlertTriangle
-                          className={`mt-0.5 h-4 w-4 shrink-0 ${
-                            p.stock <= 0 ? 'text-rose-500' : 'text-amber-500'
-                          }`}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-semibold text-slate-800">{p.producto}</p>
-                          <p className="text-xs text-slate-500">
-                            {p.stock <= 0
-                              ? 'Agotado (0 disponibles)'
-                              : `Stock bajo: ${p.stock} ${p.unidad || 'ud.'}`}
-                          </p>
-                        </div>
-                      </button>
-                    ))
+                    <>
+                      {adminPendingCloseRequests.map((req) => (
+                        <button
+                          key={`close-${req.id}`}
+                          type="button"
+                          onClick={() => {
+                            onNavigate('shift-requests');
+                            setNotifOpen(false);
+                          }}
+                          className="flex w-full items-start gap-3 bg-violet-50/60 px-4 py-3 text-left transition hover:bg-violet-50"
+                        >
+                          <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-slate-900">
+                              Cierre de turno · Cuadre de caja
+                            </p>
+                            <p className="truncate text-xs text-slate-600">
+                              {req.nombreCompleto} · {formatMoney(req.dineroContado, config)}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                      {adminPendingRequests.map((req) => (
+                        <button
+                          key={req.id}
+                          type="button"
+                          onClick={() => {
+                            onNavigate('shift-requests');
+                            setNotifOpen(false);
+                          }}
+                          className="flex w-full items-start gap-3 bg-amber-50/50 px-4 py-3 text-left transition hover:bg-amber-50"
+                        >
+                          <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-slate-900">
+                              Solicitud de inicio de turno
+                            </p>
+                            <p className="truncate text-xs text-slate-600">
+                              {req.nombreCompleto} (@{req.usuario}) espera aprobación
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                      {lowStockProducts.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            onNavigate('inventory');
+                            setNotifOpen(false);
+                          }}
+                          className="flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-slate-50"
+                        >
+                          <AlertTriangle
+                            className={`mt-0.5 h-4 w-4 shrink-0 ${
+                              p.stock <= 0 ? 'text-rose-500' : 'text-amber-500'
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-slate-800">{p.producto}</p>
+                            <p className="text-xs text-slate-500">
+                              {p.stock <= 0
+                                ? 'Agotado (0 disponibles)'
+                                : `Stock bajo: ${p.stock} ${p.unidad || 'ud.'}`}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </>
                   )}
                 </div>
               </div>

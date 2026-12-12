@@ -192,18 +192,12 @@ export default function SettingsPage({ config, networkUrls, paths, onSaveConfig 
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm space-y-3">
           <div className="flex items-center gap-2 text-slate-900">
             <HardDrive className="h-4 w-4 text-blue-600" />
-            <h3 className="text-sm font-bold">Archivos guardados en el disco duro</h3>
+            <h3 className="text-sm font-bold">Base de datos y archivos locales</h3>
           </div>
           <dl className="space-y-2.5 text-xs">
             {[
-              ['Carpeta de datos', paths.dataDir],
-              ['Artículos (JSON)', paths.productsFile],
-              ['Categorías (JSON)', paths.categoriesFile],
-              ['Usuarios (JSON)', paths.usersFile],
-              ['Turnos de caja (JSON)', paths.shiftsFile],
-              ['Ventas (JSON)', paths.salesFile],
-              ['Ventas (Excel CSV)', paths.salesCsvFile],
-              ['Movimientos de inventario (JSON)', paths.inventoryLogFile],
+              ['Base de datos PostgreSQL', paths.database],
+              ['Carpeta de datos / respaldo', paths.dataDir],
               ['Imágenes', paths.imagesDir],
               ['Tickets PDF', paths.ticketsDir]
             ].map(([label, val]) => (
