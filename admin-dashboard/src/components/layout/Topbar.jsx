@@ -10,12 +10,21 @@ import {
   AlertTriangle,
   Users,
   LogOut,
-  BellRing
+  BellRing,
+  ClipboardCheck,
+  StopCircle,
+  Hourglass
 } from 'lucide-react';
+import ShiftElapsedClock from '../ui/ShiftElapsedClock';
 import { formatMoney, initialsOf } from '../../utils/format';
 
 export default function Topbar({
   title,
+  isTpvView = false,
+  activeShift = null,
+  hasPendingCloseRequest = false,
+  onOpenRecount,
+  onOpenEndShift,
   onOpenMobile,
   searchQuery,
   onSearchChange,
@@ -113,22 +122,82 @@ export default function Topbar({
       ]
     : [];
 
+  const isCashier = currentUser?.rol === 'Cajera';
+  const showTpvShiftBar =
+    isTpvView &&
+    Boolean(activeShift) &&
+    (!isCashier || activeShift.userId === currentUser?.id);
+
   return (
-    <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-md sm:px-6">
-      {/* Left: mobile button + page title */}
-      <div className="flex items-center gap-3">
+    <header
+      className={`sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-md sm:px-6 ${
+        showTpvShiftBar ? 'min-h-16 flex-wrap py-2' : 'h-16 gap-4'
+      }`}
+    >
+      {/* Left: mobile button + (TPV active shift info OR page title) */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5 sm:gap-3">
         <button
           type="button"
           onClick={onOpenMobile}
-          className="rounded-xl border border-slate-200 p-2 text-slate-600 transition hover:bg-slate-100 lg:hidden"
+          className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600 transition hover:bg-slate-100 lg:hidden"
           aria-label="Abrir menú"
         >
           <Menu className="h-5 w-5" />
         </button>
-        <h1 className="text-base font-bold text-slate-900 sm:text-lg">{title}</h1>
+
+        {isTpvView ? (
+          showTpvShiftBar ? (
+            <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1 font-bold text-white">
+                  <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                  Turno activo
+                </span>
+                <ShiftElapsedClock startedAt={activeShift.fechaInicio} />
+                <span className="font-semibold text-slate-700">
+                  I/C: {formatMoney(activeShift.fondoInicial || 0, config)}
+                </span>
+                <span className="font-semibold text-slate-700">
+                  V/T: {activeShift.ventasCount || 0} (
+                  {formatMoney(activeShift.totalVendido || 0, config)})
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenRecount?.()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-violet-700"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5" />
+                  Reconteo de inventario
+                </button>
+
+                {hasPendingCloseRequest ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-900">
+                    <Hourglass className="h-3.5 w-3.5 text-amber-700" />
+                    Cierre pendiente de aprobación
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenEndShift?.()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700"
+                  >
+                    <StopCircle className="h-3.5 w-3.5" />
+                    Finalizar turno
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : null
+        ) : (
+          <h1 className="text-base font-bold text-slate-900 sm:text-lg">{title}</h1>
+        )}
       </div>
 
-      {/* Center: Global Search */}
+      {/* Center: Global Search (hidden in Caja TPV) */}
+      {!isTpvView && (
       <div ref={searchRef} className="relative hidden max-w-md flex-1 md:block">
         <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
         <input
@@ -175,6 +244,7 @@ export default function Topbar({
           </div>
         )}
       </div>
+      )}
 
       {/* Right: Notifications + Profile */}
       <div className="flex items-center gap-2 sm:gap-3">

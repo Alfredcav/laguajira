@@ -517,3 +517,90 @@ test('cookies de sesión incluyen Secure detrás de HTTPS (X-Forwarded-Proto) y 
     }
   }
 });
+
+test('GET /api/export/inventario.pdf genera un PDF válido con la tabla de historial de movimientos', async (t) => {
+  t.mock.method(storage, 'initDatabase', async () => ({
+    migrationResult: { applied: [] },
+    jsonMigrationResult: { skipped: true }
+  }));
+
+  const almaceneroUser = {
+    id: 'u-alm-pdf',
+    nombre: 'Luis',
+    apellido: 'Almacen',
+    correo: 'almacen@local',
+    usuario: 'almacenero',
+    rol: 'Almacenero',
+    activo: true
+  };
+
+  t.mock.method(storage, 'authenticateUser', async () => almaceneroUser);
+  t.mock.method(storage, 'getUserById', async () => almaceneroUser);
+  t.mock.method(storage, 'getShiftState', async () => ({
+    activeShift: null,
+    history: [],
+    requests: [],
+    pendingRequests: [],
+    closeRequests: [],
+    pendingCloseRequests: []
+  }));
+  t.mock.method(storage, 'getConfig', async () => ({
+    businessName: 'La Guajira',
+    subtitle: 'Punto de Venta',
+    currencySymbol: 'CUP'
+  }));
+  t.mock.method(storage, 'getInventoryMovements', async () => [
+    {
+      id: 'm1',
+      fecha: '2026-12-14T10:15:00.000Z',
+      producto: 'Café espresso',
+      tipo: 'entrada',
+      cantidad: 20,
+      stockAnterior: 10,
+      stockNuevo: 30,
+      referencia: '',
+      motivo: 'Reposición proveedor'
+    },
+    {
+      id: 'm2',
+      fecha: '2026-12-14T11:30:00.000Z',
+      producto: 'Café espresso',
+      tipo: 'venta',
+      cantidad: -2,
+      stockAnterior: 30,
+      stockNuevo: 28,
+      referencia: 'T-0001',
+      motivo: 'Venta T-0001'
+    }
+  ]);
+
+  const server = createServer({ healthCheckIntervalMs: 0 });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ usuario: 'almacenero', contrasena: 'x' })
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+
+    const pdfRes = await fetch(`${baseUrl}/api/export/inventario.pdf`, {
+      headers: { Cookie: cookie }
+    });
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
+    assert.match(
+      String(pdfRes.headers.get('content-disposition') || ''),
+      /inline; filename="historial-movimientos-inventario\.pdf"/
+    );
+    const buf = Buffer.from(await pdfRes.arrayBuffer());
+    assert.ok(buf.length > 1000, 'El PDF del historial debe tener contenido válido');
+    assert.equal(buf.subarray(0, 5).toString('utf8'), '%PDF-');
+  } finally {
+    await shutdownServer(server);
+  }
+});

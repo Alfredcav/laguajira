@@ -20,7 +20,9 @@ import {
   RotateCcw,
   Hourglass,
   XCircle,
-  Send
+  Send,
+  AlertTriangle,
+  UtensilsCrossed
 } from 'lucide-react';
 import Modal from '../components/ui/Modal';
 import ShiftElapsedClock from '../components/ui/ShiftElapsedClock';
@@ -56,11 +58,15 @@ function createClientRequestId() {
 }
 
 export default function TpvPage({
+  actionsRef,
   products,
+  elaboratedProducts = [],
+  restaurantOverview = { areas: [], tables: [] },
   categoryList = [],
   config,
   cart,
   onAddToCart,
+  onAddCustomToCart,
   onUpdateQty,
   onClearCart,
   onCompleteSale,
@@ -114,6 +120,7 @@ export default function TpvPage({
   const [endingShift, setEndingShift] = useState(false);
   const [cancellingCloseRequest, setCancellingCloseRequest] = useState(false);
   const [endShiftResult, setEndShiftResult] = useState(null);
+  const [occupiedTablesAlert, setOccupiedTablesAlert] = useState([]);
 
   const isCashier = currentUser?.rol === 'Cajera';
   const hasOwnShift = Boolean(activeShift && activeShift.userId === currentUser?.id);
@@ -158,10 +165,30 @@ export default function TpvPage({
     }
   }, [approvedRequestId]);
 
-  const visibleProducts = useMemo(
-    () => products.filter((p) => p.activo !== false),
-    [products]
-  );
+  const visibleProducts = useMemo(() => {
+    const physical = products
+      .filter((p) => p.activo !== false)
+      .map((p) => ({ ...p, itemType: 'physical' }));
+    const elaborated = (Array.isArray(elaboratedProducts) ? elaboratedProducts : [])
+      .filter((e) => e.activo !== false && e.disponibleTpv !== false)
+      .map((e) => ({
+        id: `elab:${e.id}`,
+        elaboratedProductId: e.id,
+        itemType: 'elaborated',
+        producto: e.nombre,
+        precio: e.precioVenta,
+        precioCosto: e.costeProduccion,
+        descripcion: e.descripcion || '',
+        categoria: e.categoria || 'Elaboración',
+        imagen: e.imagen || '',
+        activo: true,
+        controlarStock: false,
+        stock: 0,
+        stockMinimo: 0,
+        unidad: e.unidadMedida || 'ud.'
+      }));
+    return [...physical, ...elaborated];
+  }, [products, elaboratedProducts]);
 
   const categories = useMemo(() => {
     return Array.from(new Set(visibleProducts.map((p) => p.categoria).filter(Boolean))).sort((a, b) =>
@@ -313,9 +340,25 @@ export default function TpvPage({
     setEndShiftError('');
     setEndShiftBills(createEmptyBillCounts());
     setEndShiftNotes('');
-    await onRefreshShift?.();
+    const refreshed = await onRefreshShift?.();
+    const latestOverview = refreshed?.restaurantOverview || restaurantOverview;
+    const occupiedList = (latestOverview?.tables || []).filter(
+      (t) => t.activo !== false && ((t.openAccounts || []).length > 0 || t.estado !== 'libre')
+    );
+    if (occupiedList.length > 0) {
+      setOccupiedTablesAlert(occupiedList);
+      return;
+    }
+    setOccupiedTablesAlert([]);
     setEndShiftModalOpen(true);
   };
+
+  if (actionsRef) {
+    actionsRef.current = {
+      openRecountModal,
+      openEndShiftModal
+    };
+  }
 
   const endCashCheck = useMemo(() => {
     const expectedTotal = roundCurrency(Number(activeShift?.totalVendido || 0));
@@ -497,8 +540,29 @@ export default function TpvPage({
       if (!saleRequestIdRef.current) {
         saleRequestIdRef.current = createClientRequestId();
       }
+      const payloadItems = cart.map((item) => {
+        const isElaboratedItem = Boolean(
+          item.itemType === 'elaborated' ||
+            item.elaboratedProductId ||
+            String(item.id || '').startsWith('elab:')
+        );
+        const isServiceItem =
+          !isElaboratedItem &&
+          Boolean(item.isService || String(item.id || '').startsWith('service:'));
+        return {
+          id: isServiceItem || isElaboratedItem ? null : item.id,
+          itemType: isElaboratedItem ? 'elaborated' : isServiceItem ? 'service' : 'physical',
+          elaboratedProductId: isElaboratedItem
+            ? item.elaboratedProductId || String(item.id).replace(/^elab:/, '')
+            : null,
+          producto: item.producto,
+          descripcion: item.descripcion || '',
+          precio: item.precio,
+          cantidad: item.cantidad
+        };
+      });
       const result = await onCompleteSale({
-        items: cart,
+        items: payloadItems,
         metodoPago: paymentMethod,
         efectivoRecibido: paymentMethod === 'efectivo' ? parsedReceived : null,
         notas: notes.trim(),
@@ -950,53 +1014,6 @@ export default function TpvPage({
   return (
     <div className="space-y-4">
       {endShiftResultModal}
-      {/* Barra de turno activo */}
-      {activeShift && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1 font-bold text-white">
-              <span className="h-1.5 w-1.5 rounded-full bg-white" />
-              Turno activo
-            </span>
-            <span className="font-bold text-slate-900">{activeShift.nombreCompleto}</span>
-            <span className="text-slate-500">Inicio: {formatDateEs(activeShift.fechaInicio)}</span>
-            <ShiftElapsedClock startedAt={activeShift.fechaInicio} />
-            <span className="font-semibold text-slate-700">
-              Inicio caja: {formatMoney(activeShift.fondoInicial || 0, config)}
-            </span>
-            <span className="font-semibold text-slate-700">
-              Ventas del turno: {activeShift.ventasCount || 0} ({formatMoney(activeShift.totalVendido || 0, config)})
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={openRecountModal}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-violet-700"
-            >
-              <ClipboardCheck className="h-4 w-4" />
-              Reconteo de inventario
-            </button>
-
-            {myPendingCloseRequest ? (
-              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3.5 py-2 text-xs font-bold text-amber-900">
-                <Hourglass className="h-4 w-4 text-amber-700" />
-                Cierre pendiente de aprobación
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={openEndShiftModal}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700"
-              >
-                <StopCircle className="h-4 w-4" />
-                Finalizar turno
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {myPendingCloseRequest && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900">
@@ -1073,7 +1090,7 @@ export default function TpvPage({
             </div>
 
             {categories.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2.5">
                 {['Todas', ...categories].map((cat) => {
                   const catImg = cat !== 'Todas' ? categoryImageByName.get(cat.trim().toLowerCase()) : null;
                   return (
@@ -1081,17 +1098,19 @@ export default function TpvPage({
                       key={cat}
                       type="button"
                       onClick={() => setSelectedCat(cat)}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                      className={`inline-flex min-h-[48px] items-center gap-2.5 rounded-xl text-sm font-bold uppercase tracking-wide transition active:scale-[0.98] ${
+                        catImg ? 'pl-2 pr-4 py-1.5' : 'px-4 py-2.5'
+                      } ${
                         activeCat === cat
-                          ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-sm'
-                          : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                          ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-md'
+                          : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-violet-300 hover:bg-slate-100'
                       }`}
                     >
                       {catImg && (
                         <img
                           src={catImg}
                           alt={cat}
-                          className="h-5 w-5 rounded-full object-cover ring-1 ring-white/50"
+                          className="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-white/70"
                         />
                       )}
                       {cat}
@@ -1156,6 +1175,11 @@ export default function TpvPage({
                       disabledOut ? 'opacity-60' : ''
                     }`}
                   >
+                    {p.itemType === 'elaborated' && (
+                      <span className="absolute left-2.5 top-2.5 z-10 rounded-full bg-violet-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                        Elaborado
+                      </span>
+                    )}
                     {isTracked && (
                       <span
                         className={`absolute left-2.5 top-2.5 z-10 rounded-full px-2 py-0.5 text-[11px] font-bold text-white shadow-xs ${
@@ -1241,51 +1265,75 @@ export default function TpvPage({
                 Haz clic en cualquier artículo de la izquierda para añadirlo a la cesta.
               </p>
             ) : (
-              cart.map((item) => (
-                <div key={item.id} className="py-3 space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{item.producto}</p>
-                      <p className="text-xs text-slate-400">{formatMoney(item.precio, config)} / ud.</p>
+              cart.map((item) => {
+                const isServiceItem = Boolean(
+                  item.isService || String(item.id || '').startsWith('service:')
+                );
+                return (
+                  <div key={item.id} className="py-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-semibold text-slate-900">{item.producto}</p>
+                          {isServiceItem && (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Sin inventario
+                            </span>
+                          )}
+                        </div>
+                        {isServiceItem ? (
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            {item.descripcion || 'Servicio por tiempo'}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-slate-400">
+                            {formatMoney(item.precio, config)} / ud.
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-sm font-bold text-slate-900">
+                        {formatMoney(roundCurrency(item.precio * item.cantidad), config)}
+                      </span>
                     </div>
-                    <span className="text-sm font-bold text-slate-900">
-                      {formatMoney(roundCurrency(item.precio * item.cantidad), config)}
-                    </span>
-                  </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onUpdateQty(item.id, item.cantidad - 1)}
-                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </button>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={item.cantidad}
-                      onChange={(e) => onUpdateQty(item.id, e.target.value)}
-                      className="h-7 w-12 rounded-lg border border-slate-200 text-center text-xs font-bold text-slate-800"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => onUpdateQty(item.id, item.cantidad + 1)}
-                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onUpdateQty(item.id, 0)}
-                      className="ml-auto text-xs font-semibold text-rose-600 hover:underline"
-                    >
-                      Quitar
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {!isServiceItem && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateQty(item.id, item.cantidad - 1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={item.cantidad}
+                            onChange={(e) => onUpdateQty(item.id, e.target.value)}
+                            className="h-7 w-12 rounded-lg border border-slate-200 text-center text-xs font-bold text-slate-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onUpdateQty(item.id, item.cantidad + 1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onUpdateQty(item.id, 0)}
+                        className="ml-auto text-xs font-semibold text-rose-600 hover:underline"
+                      >
+                        Quitar
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -1876,6 +1924,85 @@ export default function TpvPage({
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Alerta: no se puede cerrar turno si hay mesas ocupadas */}
+      <Modal
+        open={occupiedTablesAlert.length > 0}
+        onClose={() => setOccupiedTablesAlert([])}
+        title="No se puede cerrar el turno"
+        subtitle="Hay mesas ocupadas con cuentas abiertas."
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-xs">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-sm font-extrabold text-rose-950">
+                {occupiedTablesAlert.length === 1
+                  ? 'Primero tienes que cobrar el ticket de la mesa que está ocupada.'
+                  : 'Primero tienes que cobrar los tickets de las mesas que están ocupadas.'}
+              </p>
+              <p className="mt-1 text-xs text-rose-800">
+                Cierra todas las cuentas pendientes en Restaurante antes de finalizar tu turno.
+              </p>
+            </div>
+          </div>
+
+          <div className="max-h-60 space-y-2 overflow-y-auto">
+            {occupiedTablesAlert.map((tbl) => (
+              <div
+                key={tbl.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 font-bold text-slate-900">
+                    <UtensilsCrossed className="h-3.5 w-3.5 text-amber-600" />
+                    {tbl.nombre}
+                    {tbl.areaNombre && (
+                      <span className="font-normal text-slate-500">({tbl.areaNombre})</span>
+                    )}
+                  </p>
+                  {(tbl.openAccounts || []).length > 0 && (
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      {(tbl.openAccounts || [])
+                        .map((acc) => `${acc.numeroCuenta} (${acc.estado === 'pendiente_cobro' ? 'Solicita cobro' : 'Ocupada'})`)
+                        .join(' · ')}
+                    </p>
+                  )}
+                </div>
+                <span className="shrink-0 font-extrabold text-violet-700">
+                  {formatMoney(tbl.totalAcumulado || 0, config)}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setOccupiedTablesAlert([])}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Entendido
+            </button>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOccupiedTablesAlert([]);
+                  onNavigate('restaurant-tables');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95"
+              >
+                <UtensilsCrossed className="h-3.5 w-3.5" />
+                Ir a Restaurante
+              </button>
+            )}
+          </div>
+        </div>
       </Modal>
 
       {/* Sale confirmation modal: ONLY Ver / Imprimir PDF & Nueva venta */}

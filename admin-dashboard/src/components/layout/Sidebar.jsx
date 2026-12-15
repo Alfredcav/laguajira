@@ -14,8 +14,14 @@ import {
   LogOut,
   X,
   BellRing,
-  ChevronDown
+  ChevronDown,
+  ChefHat,
+  Layers,
+  UtensilsCrossed,
+  Flame,
+  Wine
 } from 'lucide-react';
+import BilliardRentalPanel from '../tpv/BilliardRentalPanel';
 
 const ALL_NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['Administrador'] },
@@ -32,6 +38,20 @@ const ALL_NAV_ITEMS = [
       { id: 'products', label: 'Artículos', icon: Package, roles: ['Administrador'] }
     ]
   },
+  {
+    id: 'elaboration',
+    label: 'Elaboración',
+    icon: ChefHat,
+    roles: ['Administrador', 'Almacenero'],
+    children: [
+      { id: 'elaboration-inventory', label: 'Inv. Elaboración', icon: Boxes, roles: ['Administrador', 'Almacenero'] },
+      { id: 'elaboration-products', label: 'Productos y Recetas', icon: Layers, roles: ['Administrador'] },
+      { id: 'elaboration-recipe-categories', label: 'Cat. Recetas', icon: FolderKanban, roles: ['Administrador'] }
+    ]
+  },
+  { id: 'restaurant-tables', label: 'Restaurante', icon: UtensilsCrossed, roles: ['Administrador', 'Cajera', 'Camarero'] },
+  { id: 'kds', label: 'Cocina (KDS)', icon: Flame, roles: ['Administrador', 'Camarero', 'Cocinero'] },
+  { id: 'kds-bar', label: 'Bar (KDS)', icon: Wine, roles: ['Administrador', 'Camarero', 'Bartender'] },
   { id: 'users', label: 'Usuarios', icon: Users, roles: ['Administrador'] },
   { id: 'settings', label: 'Configuración', icon: Settings, roles: ['Administrador'] },
   { id: 'tpv', label: 'Caja (TPV)', icon: MonitorSmartphone, roles: ['Cajera'] },
@@ -47,8 +67,15 @@ export default function Sidebar({
   lowStockCount = 0,
   shiftSalesCount = 0,
   pendingShiftRequestsCount = 0,
+  openTablesCount = 0,
+  pendingBillRequestsCount = 0,
+  pendingKdsCount = 0,
+  pendingBarKdsCount = 0,
   businessName = 'La Guajira',
-  currentUser
+  currentUser,
+  config,
+  hasActiveCashierShift = false,
+  onAddBilliardToCart
 }) {
   const rol = currentUser?.rol || 'Cajera';
   const navItems = ALL_NAV_ITEMS.filter((item) => item.roles.includes(rol)).map((item) => ({
@@ -59,12 +86,28 @@ export default function Sidebar({
   }));
 
   const [openMenus, setOpenMenus] = useState(() => ({
-    inventory: ['inventory', 'categories', 'products'].includes(activeTab)
+    inventory: ['inventory', 'categories', 'products'].includes(activeTab),
+    elaboration: [
+      'elaboration',
+      'elaboration-inventory',
+      'elaboration-products',
+      'elaboration-recipe-categories'
+    ].includes(activeTab)
   }));
 
   useEffect(() => {
     if (['inventory', 'categories', 'products'].includes(activeTab)) {
       setOpenMenus((prev) => (prev.inventory ? prev : { ...prev, inventory: true }));
+    }
+    if (
+      [
+        'elaboration',
+        'elaboration-inventory',
+        'elaboration-products',
+        'elaboration-recipe-categories'
+      ].includes(activeTab)
+    ) {
+      setOpenMenus((prev) => (prev.elaboration ? prev : { ...prev, elaboration: true }));
     }
   }, [activeTab]);
 
@@ -188,6 +231,37 @@ export default function Sidebar({
                         {shiftSalesCount}
                       </span>
                     )}
+                    {item.id === 'restaurant-tables' && (pendingBillRequestsCount > 0 || openTablesCount > 0) && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : pendingBillRequestsCount > 0
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-blue-500/25 text-blue-200'
+                        }`}
+                      >
+                        {pendingBillRequestsCount > 0 ? pendingBillRequestsCount : openTablesCount}
+                      </span>
+                    )}
+                    {item.id === 'kds' && pendingKdsCount > 0 && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                          active ? 'bg-white/20 text-white' : 'bg-amber-500 text-slate-950'
+                        }`}
+                      >
+                        {pendingKdsCount}
+                      </span>
+                    )}
+                    {item.id === 'kds-bar' && pendingBarKdsCount > 0 && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                          active ? 'bg-white/20 text-white' : 'bg-fuchsia-500 text-white'
+                        }`}
+                      >
+                        {pendingBarKdsCount}
+                      </span>
+                    )}
                     {hasChildren && (
                       <button
                         type="button"
@@ -246,6 +320,17 @@ export default function Sidebar({
             );
           })}
         </nav>
+
+        {rol === 'Cajera' && hasActiveCashierShift && onAddBilliardToCart && (
+          <div className="px-3 pb-3">
+            <BilliardRentalPanel
+              variant="sidebar"
+              config={config}
+              onAddToCart={onAddBilliardToCart}
+              onActionComplete={onCloseMobile}
+            />
+          </div>
+        )}
 
         {/* User info & Logout */}
         <div className="border-t border-slate-800/80 p-3 space-y-2">

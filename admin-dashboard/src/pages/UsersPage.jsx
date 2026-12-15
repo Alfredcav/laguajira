@@ -3,7 +3,7 @@ import { UserPlus, Search, Pencil, Trash2, Eye, EyeOff, ShieldCheck } from 'luci
 import Badge from '../components/ui/Badge';
 import { initialsOf } from '../utils/format';
 
-const ROLES = ['Administrador', 'Almacenero', 'Cajera'];
+const ROLES = ['Administrador', 'Almacenero', 'Cajera', 'Camarero', 'Cocinero', 'Bartender'];
 
 export default function UsersPage({ users, onSaveUser, onDeleteUser }) {
   const [search, setSearch] = useState('');

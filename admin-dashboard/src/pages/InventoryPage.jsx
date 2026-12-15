@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Boxes, DollarSign, AlertTriangle, PackageX, Search, Download, RefreshCw } from 'lucide-react';
+import { Boxes, DollarSign, AlertTriangle, PackageX, Search, FileText, RefreshCw } from 'lucide-react';
 import KpiCard from '../components/ui/KpiCard';
 import Badge from '../components/ui/Badge';
 import Modal from '../components/ui/Modal';
@@ -250,23 +250,24 @@ export default function InventoryPage({ products, movements, config, onAdjustSto
         </div>
       </div>
 
-      {/* Movements Log (ONLY CSV download, NO JSON download button) */}
+      {/* Movements Log (PDF export) */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-slate-900">Historial de movimientos</h2>
             <p className="text-xs text-slate-500">
-              Registro en disco de entradas, salidas, ajustes y descuentos por venta
+              Registro de entradas, salidas, ajustes y descuentos por venta
             </p>
           </div>
           <div className="flex gap-2">
             <a
-              href="/api/export/inventario.csv"
-              download
+              href="/api/export/inventario.pdf"
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <Download className="h-3.5 w-3.5" />
-              Descargar Excel (.csv)
+              <FileText className="h-3.5 w-3.5 text-violet-600" />
+              Descargar PDF
             </a>
             <button
               type="button"

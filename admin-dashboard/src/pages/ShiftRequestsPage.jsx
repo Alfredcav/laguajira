@@ -10,7 +10,6 @@ import {
   ShieldCheck,
   ClipboardCheck,
   Search,
-  CopyCheck,
   Send,
   Banknote,
   Receipt,
@@ -63,14 +62,6 @@ const CLOSE_STATUS_META = {
     badgeClass: 'bg-slate-100 text-slate-600'
   }
 };
-
-function isValidQty(raw) {
-  if (raw === undefined || raw === null) return false;
-  const trimmed = String(raw).trim();
-  if (trimmed === '') return false;
-  const num = Number(trimmed);
-  return Number.isFinite(num) && num >= 0;
-}
 
 function formatDenomination(denom) {
   return String(denom).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -216,17 +207,65 @@ function buildArticleSummaryRows(cuadre, products = []) {
   );
 }
 
+function resolveSalesByArea(cuadre, articleRows = []) {
+  if (cuadre?.ventasPorArea && typeof cuadre.ventasPorArea === 'object') {
+    const v = cuadre.ventasPorArea;
+    return {
+      bar: {
+        count: Number(v.bar?.count || 0),
+        unidades: roundQtyLocal(v.bar?.unidades || 0),
+        total: roundCurrency(v.bar?.total || 0)
+      },
+      cocina: {
+        count: Number(v.cocina?.count || 0),
+        unidades: roundQtyLocal(v.cocina?.unidades || 0),
+        total: roundCurrency(v.cocina?.total || 0)
+      },
+      productos: {
+        count: Number(v.productos?.count || 0),
+        unidades: roundQtyLocal(v.productos?.unidades || 0),
+        total: roundCurrency(v.productos?.total || 0)
+      },
+      billar: {
+        count: Number(v.billar?.count || 0),
+        unidades: roundQtyLocal(v.billar?.unidades || 0),
+        total: roundCurrency(v.billar?.total || 0)
+      }
+    };
+  }
+
+  // Fallback para cierres históricos anteriores a ventasPorArea
+  const fallback = {
+    bar: { count: 0, unidades: 0, total: 0 },
+    cocina: { count: 0, unidades: 0, total: 0 },
+    productos: { count: 0, unidades: 0, total: 0 },
+    billar: { count: 0, unidades: 0, total: 0 }
+  };
+  for (const row of articleRows) {
+    const qty = Number(row.ventasUnidades || 0);
+    const total = Number(row.total || 0);
+    if (qty <= 0 && total <= 0) continue;
+    const cat = String(row.categoria || '').toLowerCase();
+    const name = String(row.producto || '').toLowerCase();
+    let areaKey = 'productos';
+    if (cat === 'servicio' || name.includes('billar')) {
+      areaKey = 'billar';
+    } else if (cat === 'elaboración' || cat === 'elaboracion') {
+      areaKey = 'cocina';
+    }
+    fallback[areaKey].unidades = roundQtyLocal(fallback[areaKey].unidades + qty);
+    fallback[areaKey].total = roundCurrency(fallback[areaKey].total + total);
+    fallback[areaKey].count += 1;
+  }
+  return fallback;
+}
+
 function CashReconciliationDetails({ closeReq, products = [], config }) {
   const cuadre = closeReq?.cuadreCaja || {};
   const breakdown = closeReq?.desgloseBilletes || cuadre.desgloseBilletes || null;
   const bills = Array.isArray(breakdown?.billetes) ? breakdown.billetes : [];
-  const methods = cuadre.porMetodoPago || {
-    efectivo: { count: 0, total: 0 },
-    tarjeta: { count: 0, total: 0 },
-    transferencia: { count: 0, total: 0 },
-    otro: { count: 0, total: 0 }
-  };
   const articleRows = buildArticleSummaryRows(cuadre, products);
+  const salesByArea = resolveSalesByArea(cuadre, articleRows);
   const totalsArticulos = articleRows.reduce(
     (acc, item) => ({
       inicio: roundQtyLocal(acc.inicio + Number(item.inicioUnidades || 0)),
@@ -320,31 +359,57 @@ function CashReconciliationDetails({ closeReq, products = [], config }) {
         </div>
       </div>
 
-      {/* 3. Ventas por método de pago */}
+      {/* 3. Ventas por área */}
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
         <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-          3. Ventas por método de pago
+          3. Ventas por área
         </p>
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {[
-            { key: 'efectivo', label: 'Efectivo' },
-            { key: 'tarjeta', label: 'Tarjeta' },
-            { key: 'transferencia', label: 'Transferencia' },
-            { key: 'otro', label: 'Otro' }
-          ].map((m) => {
-            const info = methods[m.key] || { count: 0, total: 0 };
+            {
+              key: 'bar',
+              label: 'Ventas del Bar',
+              box: 'border-fuchsia-200/80 bg-fuchsia-50/60',
+              labelCls: 'text-fuchsia-700',
+              valCls: 'text-fuchsia-950'
+            },
+            {
+              key: 'cocina',
+              label: 'Ventas de Cocina',
+              box: 'border-amber-200/80 bg-amber-50/60',
+              labelCls: 'text-amber-700',
+              valCls: 'text-amber-950'
+            },
+            {
+              key: 'productos',
+              label: 'Ventas de Productos',
+              box: 'border-blue-200/80 bg-blue-50/60',
+              labelCls: 'text-blue-700',
+              valCls: 'text-blue-950'
+            },
+            {
+              key: 'billar',
+              label: 'Billar',
+              box: 'border-emerald-200/80 bg-emerald-50/60',
+              labelCls: 'text-emerald-700',
+              valCls: 'text-emerald-950'
+            }
+          ].map((area) => {
+            const info = salesByArea[area.key] || { count: 0, unidades: 0, total: 0 };
+            const subLabel =
+              area.key === 'billar'
+                ? `${info.unidades || 0} ${info.unidades === 1 ? 'renta' : 'rentas'}`
+                : `${info.unidades || 0} ud. · ${info.count || 0} ${info.count === 1 ? 'ticket' : 'tickets'}`;
             return (
               <div
-                key={m.key}
-                className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2"
+                key={area.key}
+                className={`rounded-lg border px-3 py-2 ${area.box}`}
               >
-                <p className="text-slate-500">{m.label}</p>
-                <p className="mt-0.5 font-bold text-slate-900">
+                <p className={`font-semibold ${area.labelCls}`}>{area.label}</p>
+                <p className={`mt-0.5 text-sm font-extrabold ${area.valCls}`}>
                   {formatMoney(info.total || 0, config)}
                 </p>
-                <p className="text-[11px] text-slate-400">
-                  {info.count || 0} {info.count === 1 ? 'venta' : 'ventas'}
-                </p>
+                <p className="text-[11px] text-slate-500">{subLabel}</p>
               </div>
             );
           })}
@@ -558,13 +623,11 @@ export default function ShiftRequestsPage({
   const [actionError, setActionError] = useState('');
   const [viewingCloseReq, setViewingCloseReq] = useState(null);
 
-  // Modal de Reconteo y Asignación de Inventario
+  // Modal de Asignación de Inventario
   const [assigningReq, setAssigningReq] = useState(null);
-  const [countMap, setCountMap] = useState({});
   const [assignFondo, setAssignFondo] = useState('0');
   const [assignNotes, setAssignNotes] = useState('');
   const [assignSearch, setAssignSearch] = useState('');
-  const [includeZeroStock, setIncludeZeroStock] = useState(false);
   const [assignError, setAssignError] = useState('');
   const [savingAssign, setSavingAssign] = useState(false);
 
@@ -604,90 +667,49 @@ export default function ShiftRequestsPage({
   );
 
   const assignListProducts = useMemo(() => {
-    const base = includeZeroStock ? trackedProducts : requiredProducts;
     const q = assignSearch.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
+    if (!q) return requiredProducts;
+    return requiredProducts.filter(
       (p) =>
         p.producto.toLowerCase().includes(q) ||
         (p.categoria || '').toLowerCase().includes(q)
     );
-  }, [trackedProducts, requiredProducts, includeZeroStock, assignSearch]);
+  }, [requiredProducts, assignSearch]);
 
   const openAssignModal = async (req) => {
     setActionError('');
     setAssignError('');
     setAssignSearch('');
-    setIncludeZeroStock(false);
     await onRefresh?.();
 
-    const prevMap = {};
-    if (req.inventarioAsignado?.items && Array.isArray(req.inventarioAsignado.items)) {
-      for (const item of req.inventarioAsignado.items) {
-        if (item?.id !== undefined) {
-          prevMap[item.id] = String(item.cantidadAsignada ?? '');
-        }
-      }
-    }
-    setCountMap(prevMap);
     setAssignFondo(String(req.fondoInicial ?? 0));
     setAssignNotes(notesById[req.id] || req.notasAdmin || '');
     setAssigningReq(req);
   };
 
-  const handlePrefillSystemStock = () => {
-    setAssignError('');
-    const next = { ...countMap };
-    const targetList = includeZeroStock ? trackedProducts : requiredProducts;
-    for (const p of targetList) {
-      next[p.id] = String(p.stock);
-    }
-    setCountMap(next);
-  };
-
   const assignStats = useMemo(() => {
-    let countedRequired = 0;
     let totalUnits = 0;
     let totalValue = 0;
-    let diffCount = 0;
 
-    const targetProducts = trackedProducts.filter(
-      (p) => Number(p.stock) > 0 || isValidQty(countMap[p.id])
-    );
-
-    for (const p of targetProducts) {
-      const raw = countMap[p.id];
-      const valid = isValidQty(raw);
-      if (Number(p.stock) > 0 && valid) {
-        countedRequired += 1;
-      }
-      if (valid) {
-        const qty = Number(raw);
-        const diff = Math.round((qty - Number(p.stock) + Number.EPSILON) * 1000) / 1000;
-        if (diff !== 0) diffCount += 1;
-        totalUnits = Math.round((totalUnits + qty + Number.EPSILON) * 1000) / 1000;
-        totalValue = roundCurrency(totalValue + qty * Number(p.precio || 0));
-      }
+    for (const p of requiredProducts) {
+      const qty = Number(p.stock || 0);
+      totalUnits = Math.round((totalUnits + qty + Number.EPSILON) * 1000) / 1000;
+      totalValue = roundCurrency(totalValue + qty * Number(p.precio || 0));
     }
 
     const trimmedFondo = String(assignFondo ?? '').trim();
     const parsedFondo = trimmedFondo === '' ? 0 : Number(trimmedFondo);
     const fondoValid = Number.isFinite(parsedFondo) && parsedFondo >= 0;
-    const allRequiredFilled = countedRequired === requiredProducts.length;
 
     return {
-      countedRequired,
-      requiredTotal: requiredProducts.length,
-      missingRequired: Math.max(0, requiredProducts.length - countedRequired),
+      totalItems: requiredProducts.length,
       totalUnits,
       totalValue,
-      diffCount,
       parsedFondo,
       fondoValid,
-      canSubmit: allRequiredFilled && fondoValid,
-      targetProducts
+      canSubmit: fondoValid
     };
-  }, [trackedProducts, requiredProducts, countMap, assignFondo]);
+  }, [requiredProducts, assignFondo]);
 
   const handleConfirmAssignInventory = async (e) => {
     e.preventDefault();
@@ -695,12 +717,10 @@ export default function ShiftRequestsPage({
     setAssignError('');
     setSavingAssign(true);
     try {
-      const inventarioItems = assignStats.targetProducts
-        .filter((p) => isValidQty(countMap[p.id]))
-        .map((p) => ({
-          id: p.id,
-          cantidadAsignada: Number(countMap[p.id])
-        }));
+      const inventarioItems = requiredProducts.map((p) => ({
+        id: p.id,
+        cantidadAsignada: Number(p.stock || 0)
+      }));
 
       await onAssignInventory?.(assigningReq.id, {
         inventarioItems,
@@ -710,7 +730,6 @@ export default function ShiftRequestsPage({
 
       const reqId = assigningReq.id;
       setAssigningReq(null);
-      setCountMap({});
       setAssignNotes('');
       setNotesById((prev) => {
         const next = { ...prev };
@@ -778,11 +797,6 @@ export default function ShiftRequestsPage({
       setBusyId(null);
     }
   };
-
-  const pct =
-    assignStats.requiredTotal > 0
-      ? Math.round((assignStats.countedRequired / assignStats.requiredTotal) * 100)
-      : 100;
 
   return (
     <div className="space-y-5">
@@ -1344,51 +1358,8 @@ export default function ShiftRequestsPage({
         {assigningReq && (
           <form onSubmit={handleConfirmAssignInventory} className="space-y-4">
             <p className="text-xs text-slate-500">
-              Realiza el reconteo físico de los artículos y asigna las cantidades reales. La cajera recibirá este listado en modo solo lectura para aceptar o rechazar el inventario antes de abrir la caja.
+              Se asignarán automáticamente las cantidades actuales registradas en el inventario. La cajera recibirá este listado en modo solo lectura para aceptar o rechazar el inventario antes de abrir la caja.
             </p>
-
-            {/* Progress + quick actions */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
-                    Contados: {assignStats.countedRequired} de {assignStats.requiredTotal}
-                  </span>
-                  {assignStats.diffCount > 0 && (
-                    <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
-                      {assignStats.diffCount} con diferencia vs sistema
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
-                    <input
-                      type="checkbox"
-                      checked={includeZeroStock}
-                      onChange={(e) => setIncludeZeroStock(e.target.checked)}
-                      className="rounded border-slate-300 text-violet-600 focus:ring-violet-500"
-                    />
-                    Incluir stock 0
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handlePrefillSystemStock}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <CopyCheck className="h-3.5 w-3.5 text-violet-600" />
-                    Cargar stock actual
-                  </button>
-                </div>
-              </div>
-
-              <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                <div
-                  style={{ width: `${pct}%` }}
-                  className="h-full rounded-full bg-gradient-to-r from-violet-600 to-emerald-500 transition-all duration-200"
-                />
-              </div>
-            </div>
 
             {assignError && (
               <div
@@ -1414,24 +1385,13 @@ export default function ShiftRequestsPage({
             {assignListProducts.length > 0 ? (
               <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
                 {assignListProducts.map((p) => {
-                  const rawVal = countMap[p.id] ?? '';
-                  const valid = isValidQty(rawVal);
-                  const countedNum = valid ? Number(rawVal) : null;
-                  const diff = valid
-                    ? Math.round((countedNum - Number(p.stock) + Number.EPSILON) * 1000) / 1000
-                    : null;
-                  const isRequired = Number(p.stock) > 0;
+                  const stockQty = Number(p.stock || 0);
+                  const rowValue = roundCurrency(stockQty * Number(p.precio || 0));
 
                   return (
                     <div
                       key={p.id}
-                      className={`flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 transition ${
-                        valid
-                          ? diff === 0
-                            ? 'bg-emerald-50/40'
-                            : 'bg-amber-50/50'
-                          : 'hover:bg-slate-50'
-                      }`}
+                      className="flex flex-wrap items-center justify-between gap-3 bg-emerald-50/30 px-3.5 py-2.5"
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-3">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-100 text-xs font-bold text-slate-400">
@@ -1445,45 +1405,18 @@ export default function ShiftRequestsPage({
                           <p className="truncate text-sm font-semibold text-slate-900">{p.producto}</p>
                           <p className="text-xs text-slate-500">
                             {p.categoria ? `${p.categoria} · ` : ''}
-                            Sistema: <strong>{p.stock} {p.unidad || 'ud.'}</strong> ·{' '}
                             {formatMoney(p.precio, config)}/ud.
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-2.5">
-                        {valid && (
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                              diff === 0
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {diff === 0 ? 'Coincide' : `Dif: ${diff > 0 ? `+${diff}` : diff}`}
-                          </span>
-                        )}
-
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            required={isRequired}
-                            value={rawVal}
-                            onWheel={(e) => e.currentTarget.blur()}
-                            onChange={(e) => {
-                              if (assignError) setAssignError('');
-                              setCountMap((prev) => ({ ...prev, [p.id]: e.target.value }));
-                            }}
-                            placeholder="Cantidad"
-                            aria-label={`Cantidad asignada de ${p.producto}`}
-                            className="w-24 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right text-sm font-bold text-slate-900 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-                          />
-                          <span className="w-8 text-xs font-medium text-slate-500">
-                            {p.unidad || 'ud.'}
-                          </span>
-                        </div>
+                      <div className="flex shrink-0 items-center gap-3">
+                        <span className="text-xs font-medium text-slate-500">
+                          {formatMoney(rowValue, config)}
+                        </span>
+                        <span className="inline-flex min-w-[5.5rem] items-center justify-center rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-sm font-extrabold text-emerald-700">
+                          {stockQty} {p.unidad || 'ud.'}
+                        </span>
                       </div>
                     </div>
                   );
@@ -1492,7 +1425,7 @@ export default function ShiftRequestsPage({
             ) : (
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-center text-xs text-slate-500">
                 {requiredProducts.length === 0
-                  ? 'No hay artículos con stock actual para reconteo. Puedes enviar el inventario directamente.'
+                  ? 'No hay artículos con stock actual en el inventario. Puedes asignar el turno directamente.'
                   : 'No hay artículos que coincidan con la búsqueda.'}
               </div>
             )}
@@ -1502,7 +1435,7 @@ export default function ShiftRequestsPage({
               <div>
                 <p className="text-slate-500">Artículos a asignar</p>
                 <p className="mt-0.5 text-sm font-bold text-slate-900">
-                  {assignStats.targetProducts.filter((p) => isValidQty(countMap[p.id])).length}
+                  {assignStats.totalItems}
                 </p>
               </div>
               <div>
@@ -1546,18 +1479,11 @@ export default function ShiftRequestsPage({
                   maxLength={180}
                   value={assignNotes}
                   onChange={(e) => setAssignNotes(e.target.value)}
-                  placeholder="Ej: Reconteo verificado en almacén..."
+                  placeholder="Ej: Inventario verificado en almacén..."
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
                 />
               </div>
             </div>
-
-            {assignStats.missingRequired > 0 && (
-              <p className="text-xs font-medium text-slate-500">
-                Falta ingresar la cantidad en {assignStats.missingRequired}{' '}
-                {assignStats.missingRequired === 1 ? 'artículo' : 'artículos'} con stock actual.
-              </p>
-            )}
 
             <div className="flex justify-end gap-2 pt-1">
               <button

@@ -11,6 +11,18 @@ import OrdersPage from './pages/OrdersPage';
 import ShiftSalesPage from './pages/ShiftSalesPage';
 import ShiftRequestsPage from './pages/ShiftRequestsPage';
 import InventoryPage from './pages/InventoryPage';
+import ElaborationOverviewPage from './pages/ElaborationOverviewPage';
+import ElaborationProductsPage from './pages/ElaborationProductsPage';
+import ElaborationInventoryPage from './pages/ElaborationInventoryPage';
+import ElaborationCategoriesPage from './pages/ElaborationCategoriesPage';
+import RestaurantTablesPage from './pages/RestaurantTablesPage';
+import KitchenDisplayPage from './pages/KitchenDisplayPage';
+import ReadyOrderAlertModal from './components/restaurant/ReadyOrderAlertModal';
+import NewKdsOrderAlertModal from './components/restaurant/NewKdsOrderAlertModal';
+import BillRequestAlertModal from './components/restaurant/BillRequestAlertModal';
+import AccountPaidAlertModal from './components/restaurant/AccountPaidAlertModal';
+import ShiftRequestAlertModal from './components/shifts/ShiftRequestAlertModal';
+import CashierShiftResponseAlertModal from './components/shifts/CashierShiftResponseAlertModal';
 import UsersPage from './pages/UsersPage';
 import SettingsPage from './pages/SettingsPage';
 import { apiFetch } from './utils/api';
@@ -27,6 +39,13 @@ const PAGE_TITLES = {
   categories: 'Categorías',
   orders: 'Ventas y Tickets',
   inventory: 'Inventario',
+  elaboration: 'Elaboración',
+  'elaboration-products': 'Elaboración · Productos y Recetas',
+  'elaboration-recipe-categories': 'Cat. Recetas',
+  'elaboration-inventory': 'Inventario de Elaboración',
+  'restaurant-tables': 'Restaurante · Mesas y Cuentas',
+  kds: 'Pantalla de Cocina (KDS)',
+  'kds-bar': 'Pantalla de Bar (KDS)',
   users: 'Usuarios',
   settings: 'Configuración'
 };
@@ -40,17 +59,56 @@ const ROLE_TABS = {
     'categories',
     'orders',
     'inventory',
+    'elaboration',
+    'elaboration-products',
+    'elaboration-recipe-categories',
+    'elaboration-inventory',
+    'restaurant-tables',
+    'kds',
+    'kds-bar',
     'users',
     'settings'
   ],
-  Almacenero: ['inventory'],
-  Cajera: ['tpv', 'shift-sales']
+  Almacenero: ['inventory', 'elaboration', 'elaboration-inventory'],
+  Cajera: ['tpv', 'restaurant-tables', 'shift-sales'],
+  Camarero: ['restaurant-tables', 'kds', 'kds-bar'],
+  Cocinero: ['kds'],
+  Bartender: ['kds-bar']
 };
 
 function defaultTabForRole(rol) {
   if (rol === 'Almacenero') return 'inventory';
   if (rol === 'Cajera') return 'tpv';
+  if (rol === 'Camarero') return 'restaurant-tables';
+  if (rol === 'Cocinero') return 'kds';
+  if (rol === 'Bartender') return 'kds-bar';
   return 'dashboard';
+}
+
+function playReadyAlertSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const tones = [880, 1174.66];
+    tones.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.16);
+      gain.gain.setValueAtTime(0.001, now + i * 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.16 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.16 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.16);
+      osc.stop(now + i * 0.16 + 0.19);
+    });
+    window.setTimeout(() => ctx.close?.().catch?.(() => {}), 600);
+  } catch {
+    // Ignorar si el navegador bloquea reproducción automática de audio
+  }
 }
 
 export default function App() {
@@ -61,7 +119,26 @@ export default function App() {
   });
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(
+    () =>
+      typeof document !== 'undefined' &&
+      Boolean(document.fullscreenElement || document.webkitFullscreenElement)
+  );
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      setIsFullscreen(active);
+      if (active) setMobileOpen(false);
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
+  }, []);
   const [period, setPeriod] = useState('weekly');
 
   const [config, setConfig] = useState({
@@ -81,6 +158,13 @@ export default function App() {
   const [sales, setSales] = useState([]);
   const [shiftSales, setShiftSales] = useState([]);
   const [movements, setMovements] = useState([]);
+  const [elaboratedProducts, setElaboratedProducts] = useState([]);
+  const [recipeCategories, setRecipeCategories] = useState([]);
+  const [elaborationIngredients, setElaborationIngredients] = useState([]);
+  const [elaborationMovements, setElaborationMovements] = useState([]);
+  const [soldElaboratedProducts, setSoldElaboratedProducts] = useState([]);
+  const [restaurantOverview, setRestaurantOverview] = useState({ areas: [], tables: [] });
+  const [kdsOrders, setKdsOrders] = useState([]);
   const [shiftState, setShiftState] = useState({
     activeShift: null,
     history: [],
@@ -104,6 +188,15 @@ export default function App() {
   });
 
   const [toast, setToast] = useState(null);
+  const [readyOrderAlerts, setReadyOrderAlerts] = useState([]);
+  const [newKdsOrderAlerts, setNewKdsOrderAlerts] = useState([]);
+  const [billRequestAlerts, setBillRequestAlerts] = useState([]);
+  const [paidAccountAlerts, setPaidAccountAlerts] = useState([]);
+  const [shiftRequestAlerts, setShiftRequestAlerts] = useState([]);
+  const [cashierResponseAlerts, setCashierResponseAlerts] = useState([]);
+  const [focusRestaurantAccountId, setFocusRestaurantAccountId] = useState(null);
+  const [resetTablesViewSeq, setResetTablesViewSeq] = useState(0);
+  const [closedAccountId, setClosedAccountId] = useState(null);
 
   const eventSourceRef = useRef(null);
   const reconnectTimerRef = useRef(null);
@@ -113,6 +206,12 @@ export default function App() {
   const activeUserRef = useRef(null);
   const seenPendingRequestIdsRef = useRef(null);
   const seenPendingCloseIdsRef = useRef(null);
+  const seenReadyKdsOrderIdsRef = useRef(null);
+  const seenPendingKdsOrderIdsRef = useRef(null);
+  const seenPendingBillAccountIdsRef = useRef(null);
+  const seenCashierRequestStateRef = useRef(null);
+  const seenCashierCloseStateRef = useRef(null);
+  const tpvActionsRef = useRef(null);
   activeUserRef.current = authState.user;
 
   const closeEventStream = useCallback(() => {
@@ -136,6 +235,146 @@ export default function App() {
     setToast({ message, isError });
     setTimeout(() => setToast(null), 3200);
   }, []);
+
+  const syncKdsOrdersForUser = useCallback((list, user, { alertIfNewlyReady = true } = {}) => {
+    const safeList = Array.isArray(list) ? list : [];
+    const readyOrders = safeList.filter((o) => o.estado === 'listo');
+    const readyIds = new Set(readyOrders.map((o) => o.id));
+    const prevSeenReady = seenReadyKdsOrderIdsRef.current;
+
+    if (alertIfNewlyReady && prevSeenReady instanceof Set && user?.rol === 'Camarero') {
+      const newlyReady = readyOrders.filter((o) => {
+        if (prevSeenReady.has(o.id)) return false;
+        return !o.enviadoPorId || o.enviadoPorId === user.id;
+      });
+      if (newlyReady.length > 0) {
+        playReadyAlertSound();
+        setReadyOrderAlerts((prev) => {
+          const existingIds = new Set(prev.map((a) => a.id));
+          const toAdd = newlyReady.filter((o) => !existingIds.has(o.id));
+          return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+        });
+      }
+    }
+
+    setReadyOrderAlerts((prev) => prev.filter((a) => readyIds.has(a.id)));
+    seenReadyKdsOrderIdsRef.current = readyIds;
+
+    // Alertar a Cocinero (Cocina KDS) o Bartender (Bar KDS) cuando llega una nueva comanda pendiente
+    const pendingForRole = safeList.filter((o) => {
+      if (o.estado !== 'pendiente') return false;
+      if (user?.rol === 'Cocinero') return o.destinoKds !== 'bar';
+      if (user?.rol === 'Bartender') return o.destinoKds === 'bar';
+      return false;
+    });
+    const pendingIds = new Set(pendingForRole.map((o) => o.id));
+    const prevSeenPending = seenPendingKdsOrderIdsRef.current;
+
+    if (
+      alertIfNewlyReady &&
+      prevSeenPending instanceof Set &&
+      (user?.rol === 'Cocinero' || user?.rol === 'Bartender')
+    ) {
+      const newlyPending = pendingForRole.filter((o) => !prevSeenPending.has(o.id));
+      if (newlyPending.length > 0) {
+        playReadyAlertSound();
+        setNewKdsOrderAlerts((prev) => {
+          const existingIds = new Set(prev.map((a) => a.id));
+          const toAdd = newlyPending.filter((o) => !existingIds.has(o.id));
+          return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+        });
+      }
+    }
+
+    setNewKdsOrderAlerts((prev) => prev.filter((a) => pendingIds.has(a.id)));
+    seenPendingKdsOrderIdsRef.current = pendingIds;
+    setKdsOrders(safeList);
+  }, []);
+
+  const syncCashierShiftResponses = useCallback(
+    (shifts, user, { alertOnChange = true } = {}) => {
+      if (user?.rol !== 'Cajera') return;
+      const reqs = Array.isArray(shifts?.requests) ? shifts.requests : [];
+      const closeReqs = Array.isArray(shifts?.closeRequests) ? shifts.closeRequests : [];
+
+      const nextReqMap = new Map(reqs.map((r) => [r.id, r.estado]));
+      const nextCloseMap = new Map(closeReqs.map((r) => [r.id, r.estado]));
+      const prevReqMap = seenCashierRequestStateRef.current;
+      const prevCloseMap = seenCashierCloseStateRef.current;
+
+      const newAlerts = [];
+      if (alertOnChange && prevReqMap instanceof Map) {
+        for (const r of reqs) {
+          const prevEstado = prevReqMap.get(r.id);
+          if (r.estado === 'approved' && prevEstado !== 'approved') {
+            newAlerts.push({ ...r, type: 'start_approved' });
+          } else if (r.estado === 'rejected' && prevEstado !== 'rejected') {
+            newAlerts.push({ ...r, type: 'start_rejected' });
+          }
+        }
+      }
+      if (alertOnChange && prevCloseMap instanceof Map) {
+        for (const r of closeReqs) {
+          const prevEstado = prevCloseMap.get(r.id);
+          if (r.estado === 'approved' && prevEstado !== 'approved') {
+            newAlerts.push({ ...r, type: 'close_approved' });
+          } else if (r.estado === 'rejected' && prevEstado !== 'rejected') {
+            newAlerts.push({ ...r, type: 'close_rejected' });
+          }
+        }
+      }
+
+      seenCashierRequestStateRef.current = nextReqMap;
+      seenCashierCloseStateRef.current = nextCloseMap;
+
+      if (newAlerts.length > 0) {
+        playReadyAlertSound();
+        setCashierResponseAlerts((prev) => {
+          const existingKeys = new Set(prev.map((a) => `${a.type}:${a.id}`));
+          const toAdd = newAlerts.filter((a) => !existingKeys.has(`${a.type}:${a.id}`));
+          return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+        });
+      }
+    },
+    []
+  );
+
+  const syncRestaurantOverviewForUser = useCallback(
+    (ov, user, { alertIfNewlyPending = true } = {}) => {
+      const safeOv = ov && typeof ov === 'object' ? ov : { areas: [], tables: [] };
+      const pendingBills = [];
+      for (const tbl of Array.isArray(safeOv.tables) ? safeOv.tables : []) {
+        for (const acc of Array.isArray(tbl.openAccounts) ? tbl.openAccounts : []) {
+          if (acc.estado === 'pendiente_cobro') {
+            pendingBills.push({
+              ...acc,
+              mesaNombre: acc.mesaNombre || tbl.nombre,
+              areaNombre: acc.areaNombre || tbl.areaNombre
+            });
+          }
+        }
+      }
+      const pendingIds = new Set(pendingBills.map((a) => a.id));
+      const prevSeen = seenPendingBillAccountIdsRef.current;
+
+      if (alertIfNewlyPending && prevSeen instanceof Set && user?.rol === 'Cajera') {
+        const newlyPending = pendingBills.filter((a) => !prevSeen.has(a.id));
+        if (newlyPending.length > 0) {
+          playReadyAlertSound();
+          setBillRequestAlerts((prev) => {
+            const existingIds = new Set(prev.map((a) => a.id));
+            const toAdd = newlyPending.filter((a) => !existingIds.has(a.id));
+            return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+          });
+        }
+      }
+
+      setBillRequestAlerts((prev) => prev.filter((a) => pendingIds.has(a.id)));
+      seenPendingBillAccountIdsRef.current = pendingIds;
+      setRestaurantOverview(safeOv);
+    },
+    []
+  );
 
   const persistCart = (nextCart) => {
     setCart(nextCart);
@@ -162,19 +401,47 @@ export default function App() {
         document.title = `${info.config?.businessName || 'La Guajira'} — TPV Local`;
 
         if (rol === 'Administrador') {
-          const [cats, usersList, salesList, movs, shifts, currentShiftData] = await Promise.all([
+          const [
+            cats,
+            usersList,
+            salesList,
+            movs,
+            shifts,
+            currentShiftData,
+            elabProds,
+            recCats,
+            elabIngs,
+            elabMovs,
+            soldElab,
+            restOv,
+            kdsList
+          ] = await Promise.all([
             apiFetch('/api/categories'),
             apiFetch('/api/users'),
             apiFetch('/api/sales'),
             apiFetch('/api/inventory/movements'),
             apiFetch('/api/shifts/status'),
-            apiFetch('/api/shifts/current-sales')
+            apiFetch('/api/shifts/current-sales'),
+            apiFetch('/api/elaboration/products'),
+            apiFetch('/api/elaboration/recipe-categories'),
+            apiFetch('/api/elaboration/ingredients'),
+            apiFetch('/api/elaboration/movements'),
+            apiFetch('/api/elaboration/sold-products'),
+            apiFetch('/api/restaurant/overview'),
+            apiFetch('/api/kds/orders')
           ]);
           setCategories(cats);
           setUsers(usersList);
           setSales(salesList);
           setMovements(movs);
           setShiftState(shifts);
+          setElaboratedProducts(elabProds);
+          setRecipeCategories(recCats);
+          setElaborationIngredients(elabIngs);
+          setElaborationMovements(elabMovs);
+          setSoldElaboratedProducts(soldElab);
+          setRestaurantOverview(restOv);
+          setKdsOrders(kdsList);
           seenPendingRequestIdsRef.current = new Set(
             (shifts?.pendingRequests || []).map((r) => r.id)
           );
@@ -183,21 +450,51 @@ export default function App() {
           );
           setShiftSales(currentShiftData?.sales || []);
         } else if (rol === 'Almacenero') {
-          const movs = await apiFetch('/api/inventory/movements');
+          const [movs, elabProds, recCats, elabIngs, elabMovs, soldElab] =
+            await Promise.all([
+              apiFetch('/api/inventory/movements'),
+              apiFetch('/api/elaboration/products'),
+              apiFetch('/api/elaboration/recipe-categories'),
+              apiFetch('/api/elaboration/ingredients'),
+              apiFetch('/api/elaboration/movements'),
+              apiFetch('/api/elaboration/sold-products')
+            ]);
           setMovements(movs);
+          setElaboratedProducts(elabProds);
+          setRecipeCategories(recCats);
+          setElaborationIngredients(elabIngs);
+          setElaborationMovements(elabMovs);
+          setSoldElaboratedProducts(soldElab);
+          setRestaurantOverview({ areas: [], tables: [] });
+          setKdsOrders([]);
           setCategories([]);
           setUsers([]);
           setSales([]);
           setShiftSales([]);
           setShiftState({ activeShift: null, history: [] });
         } else if (rol === 'Cajera') {
-          const [cats, shifts, currentShiftData] = await Promise.all([
+          const [cats, shifts, currentShiftData, elabProds, recCats, restOv] = await Promise.all([
             apiFetch('/api/categories'),
             apiFetch('/api/shifts/status'),
-            apiFetch('/api/shifts/current-sales')
+            apiFetch('/api/shifts/current-sales'),
+            apiFetch('/api/elaboration/products?active=1'),
+            apiFetch('/api/elaboration/recipe-categories'),
+            apiFetch('/api/restaurant/overview')
           ]);
           setCategories(cats);
           setShiftState(shifts);
+          syncCashierShiftResponses(shifts, user, {
+            alertOnChange: seenCashierRequestStateRef.current instanceof Map
+          });
+          setElaboratedProducts(elabProds);
+          setRecipeCategories(recCats);
+          syncRestaurantOverviewForUser(restOv, user, {
+            alertIfNewlyPending: seenPendingBillAccountIdsRef.current instanceof Set
+          });
+          setElaborationIngredients([]);
+          setElaborationMovements([]);
+          setSoldElaboratedProducts([]);
+          setKdsOrders([]);
           seenPendingRequestIdsRef.current = new Set(
             (shifts?.pendingRequests || []).map((r) => r.id)
           );
@@ -208,12 +505,52 @@ export default function App() {
           setUsers([]);
           setSales([]);
           setMovements([]);
+        } else if (rol === 'Camarero') {
+          const [cats, elabProds, recCats, restOv, kdsList] = await Promise.all([
+            apiFetch('/api/categories'),
+            apiFetch('/api/elaboration/products?active=1'),
+            apiFetch('/api/elaboration/recipe-categories'),
+            apiFetch('/api/restaurant/overview'),
+            apiFetch('/api/kds/orders')
+          ]);
+          setCategories(cats);
+          setElaboratedProducts(elabProds);
+          setRecipeCategories(recCats);
+          setRestaurantOverview(restOv);
+          syncKdsOrdersForUser(kdsList, user, {
+            alertIfNewlyReady: seenReadyKdsOrderIdsRef.current instanceof Set
+          });
+          setElaborationIngredients([]);
+          setElaborationMovements([]);
+          setSoldElaboratedProducts([]);
+          setUsers([]);
+          setSales([]);
+          setMovements([]);
+          setShiftSales([]);
+          setShiftState({ activeShift: null, history: [] });
+        } else if (rol === 'Cocinero' || rol === 'Bartender') {
+          const kdsList = await apiFetch('/api/kds/orders');
+          syncKdsOrdersForUser(kdsList, user, {
+            alertIfNewlyReady: seenPendingKdsOrderIdsRef.current instanceof Set
+          });
+          setElaboratedProducts([]);
+          setRecipeCategories([]);
+          setElaborationIngredients([]);
+          setElaborationMovements([]);
+          setSoldElaboratedProducts([]);
+          setRestaurantOverview({ areas: [], tables: [] });
+          setCategories([]);
+          setUsers([]);
+          setSales([]);
+          setMovements([]);
+          setShiftSales([]);
+          setShiftState({ activeShift: null, history: [] });
         }
       } catch (err) {
         notify(`Error al cargar datos: ${err.message}`, true);
       }
     },
-    [notify]
+    [notify, syncKdsOrdersForUser, syncRestaurantOverviewForUser, syncCashierShiftResponses]
   );
 
   useEffect(() => {
@@ -266,6 +603,9 @@ export default function App() {
     const hasSales = eventSet.has('sales:changed');
     const hasInventory = eventSet.has('inventory:changed');
     const hasShift = eventSet.has('shift:changed');
+    const hasElaboration = eventSet.has('elaboration:changed');
+    const hasTables = eventSet.has('tables:changed');
+    const hasKds = eventSet.has('kds:changed');
 
     const tasks = [];
     if (hasProducts || hasInventory || (rol === 'Administrador' && hasCategories) || (rol === 'Cajera' && hasShift)) {
@@ -275,7 +615,7 @@ export default function App() {
         })
       );
     }
-    if (hasCategories && (rol === 'Administrador' || rol === 'Cajera')) {
+    if (hasCategories && (rol === 'Administrador' || rol === 'Cajera' || rol === 'Camarero')) {
       tasks.push(
         apiFetch('/api/categories').then((cats) => {
           setCategories(cats);
@@ -301,42 +641,53 @@ export default function App() {
         apiFetch('/api/shifts/status').then((shifts) => {
           if (rol === 'Administrador') {
             const nextPending = Array.isArray(shifts?.pendingRequests) ? shifts.pendingRequests : [];
+            const nextPendingIds = new Set(nextPending.map((r) => r.id));
             const prevSeen = seenPendingRequestIdsRef.current;
+            const newAlerts = [];
             if (prevSeen instanceof Set) {
               const newlyArrived = nextPending.filter((r) => !prevSeen.has(r.id));
               if (newlyArrived.length > 0) {
-                const first = newlyArrived[0];
-                if (newlyArrived.length === 1 && first.rechazoCajera) {
-                  notify(
-                    `${first.nombreCompleto} rechazó el inventario asignado`,
-                    true
-                  );
-                } else {
-                  notify(
-                    newlyArrived.length === 1
-                      ? `Nueva solicitud de inicio de turno de ${first.nombreCompleto}`
-                      : `${newlyArrived.length} nuevas solicitudes de inicio de turno`
-                  );
+                for (const r of newlyArrived) {
+                  newAlerts.push({ ...r, kind: 'start' });
                 }
               }
             }
-            seenPendingRequestIdsRef.current = new Set(nextPending.map((r) => r.id));
+            seenPendingRequestIdsRef.current = nextPendingIds;
 
             const nextClosePending = Array.isArray(shifts?.pendingCloseRequests)
               ? shifts.pendingCloseRequests
               : [];
+            const nextCloseIds = new Set(nextClosePending.map((r) => r.id));
             const prevSeenClose = seenPendingCloseIdsRef.current;
             if (prevSeenClose instanceof Set) {
               const newlyClose = nextClosePending.filter((r) => !prevSeenClose.has(r.id));
               if (newlyClose.length > 0) {
-                notify(
-                  newlyClose.length === 1
-                    ? `Nueva solicitud de cierre de turno de ${newlyClose[0].nombreCompleto}`
-                    : `${newlyClose.length} nuevas solicitudes de cierre de turno`
-                );
+                for (const r of newlyClose) {
+                  newAlerts.push({ ...r, kind: 'close' });
+                }
               }
             }
-            seenPendingCloseIdsRef.current = new Set(nextClosePending.map((r) => r.id));
+            seenPendingCloseIdsRef.current = nextCloseIds;
+
+            if (newAlerts.length > 0) {
+              playReadyAlertSound();
+              setShiftRequestAlerts((prev) => {
+                const kept = prev.filter((a) =>
+                  a.kind === 'close' ? nextCloseIds.has(a.id) : nextPendingIds.has(a.id)
+                );
+                const existingKeys = new Set(kept.map((a) => `${a.kind}:${a.id}`));
+                const toAdd = newAlerts.filter((a) => !existingKeys.has(`${a.kind}:${a.id}`));
+                return toAdd.length > 0 ? [...kept, ...toAdd] : kept;
+              });
+            } else {
+              setShiftRequestAlerts((prev) =>
+                prev.filter((a) =>
+                  a.kind === 'close' ? nextCloseIds.has(a.id) : nextPendingIds.has(a.id)
+                )
+              );
+            }
+          } else if (rol === 'Cajera') {
+            syncCashierShiftResponses(shifts, user, { alertOnChange: true });
           }
           setShiftState(shifts);
         })
@@ -349,10 +700,51 @@ export default function App() {
         })
       );
     }
+    if (hasElaboration && rol !== 'Cocinero' && rol !== 'Bartender') {
+      tasks.push(
+        apiFetch('/api/elaboration/products').then((list) => {
+          setElaboratedProducts(list);
+        }),
+        apiFetch('/api/elaboration/recipe-categories').then((list) => {
+          setRecipeCategories(list);
+        })
+      );
+      if (rol === 'Administrador' || rol === 'Almacenero') {
+        tasks.push(
+          apiFetch('/api/elaboration/ingredients').then((list) => setElaborationIngredients(list)),
+          apiFetch('/api/elaboration/movements').then((list) => setElaborationMovements(list)),
+          apiFetch('/api/elaboration/sold-products').then((list) => setSoldElaboratedProducts(list))
+        );
+      }
+    } else if (hasSales && (rol === 'Administrador' || rol === 'Almacenero')) {
+      tasks.push(
+        apiFetch('/api/elaboration/sold-products').then((list) => setSoldElaboratedProducts(list))
+      );
+    }
+    if ((hasTables || hasShift) && (rol === 'Administrador' || rol === 'Cajera' || rol === 'Camarero')) {
+      tasks.push(
+        apiFetch('/api/restaurant/overview').then((ov) =>
+          syncRestaurantOverviewForUser(ov, user, { alertIfNewlyPending: true })
+        )
+      );
+    }
+    if (
+      hasKds &&
+      (rol === 'Administrador' ||
+        rol === 'Camarero' ||
+        rol === 'Cocinero' ||
+        rol === 'Bartender')
+    ) {
+      tasks.push(
+        apiFetch('/api/kds/orders').then((list) =>
+          syncKdsOrdersForUser(list, user, { alertIfNewlyReady: true })
+        )
+      );
+    }
 
     if (tasks.length === 0) return;
     await Promise.all(tasks);
-  }, [notify]);
+  }, [notify, syncKdsOrdersForUser, syncRestaurantOverviewForUser, syncCashierShiftResponses]);
 
   const authUserId = authState.user?.id || null;
   const authUserRol = authState.user?.rol || null;
@@ -411,10 +803,42 @@ export default function App() {
         'sales:changed',
         'inventory:changed',
         'shift:changed',
-        'categories:changed'
+        'categories:changed',
+        'elaboration:changed',
+        'tables:changed',
+        'kds:changed'
       ];
       for (const evt of eventNames) {
-        es.addEventListener(evt, () => {
+        es.addEventListener(evt, (event) => {
+          if (evt === 'tables:changed' && event?.data) {
+            try {
+              const payload = JSON.parse(event.data);
+              const user = activeUserRef.current;
+              if (payload?.action === 'account-checked-out' && user?.rol === 'Camarero') {
+                const paidId = String(payload.id || `paid-${Date.now()}`);
+                setClosedAccountId(paidId);
+                playReadyAlertSound();
+                setPaidAccountAlerts((prev) => {
+                  if (prev.some((a) => a.id === paidId)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      id: paidId,
+                      mesaNombre: payload.mesaNombre || 'Mesa',
+                      areaNombre: payload.areaNombre || '',
+                      numeroCuenta: payload.numeroCuenta || '',
+                      etiqueta: payload.etiqueta || '',
+                      numeroTicket: payload.numeroTicket || '',
+                      total: Number(payload.total || 0),
+                      cobradoPor: payload.cobradoPor || 'Cajera'
+                    }
+                  ];
+                });
+              }
+            } catch {
+              // Ignorar payload malformado
+            }
+          }
           scheduleSync(evt);
         });
       }
@@ -447,6 +871,18 @@ export default function App() {
 
   const handleLoginSuccess = async (user, payload = null) => {
     setAuthState((prev) => ({ ...prev, loading: true }));
+    seenReadyKdsOrderIdsRef.current = null;
+    seenPendingKdsOrderIdsRef.current = null;
+    seenPendingBillAccountIdsRef.current = null;
+    seenCashierRequestStateRef.current = null;
+    seenCashierCloseStateRef.current = null;
+    setReadyOrderAlerts([]);
+    setNewKdsOrderAlerts([]);
+    setBillRequestAlerts([]);
+    setPaidAccountAlerts([]);
+    setShiftRequestAlerts([]);
+    setCashierResponseAlerts([]);
+    setFocusRestaurantAccountId(null);
     if (payload?.shiftState) {
       setShiftState(payload.shiftState);
     }
@@ -473,6 +909,21 @@ export default function App() {
     setSales([]);
     setShiftSales([]);
     setMovements([]);
+    setKdsOrders([]);
+    setReadyOrderAlerts([]);
+    setNewKdsOrderAlerts([]);
+    setBillRequestAlerts([]);
+    setPaidAccountAlerts([]);
+    setShiftRequestAlerts([]);
+    setCashierResponseAlerts([]);
+    setFocusRestaurantAccountId(null);
+    seenReadyKdsOrderIdsRef.current = null;
+    seenPendingKdsOrderIdsRef.current = null;
+    seenPendingBillAccountIdsRef.current = null;
+    seenPendingRequestIdsRef.current = null;
+    seenPendingCloseIdsRef.current = null;
+    seenCashierRequestStateRef.current = null;
+    seenCashierCloseStateRef.current = null;
     setShiftState({ activeShift: null, history: [] });
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -481,15 +932,21 @@ export default function App() {
 
   const handleRefreshShift = async () => {
     try {
-      const [shifts, prods, currentShiftData] = await Promise.all([
+      const [shifts, prods, currentShiftData, restOv] = await Promise.all([
         apiFetch('/api/shifts/status'),
         apiFetch('/api/products'),
-        apiFetch('/api/shifts/current-sales')
+        apiFetch('/api/shifts/current-sales'),
+        apiFetch('/api/restaurant/overview').catch(() => null)
       ]);
       setShiftState(shifts);
       setProducts(prods);
       setShiftSales(currentShiftData?.sales || []);
-      return shifts;
+      if (restOv) {
+        syncRestaurantOverviewForUser(restOv, authState.user, {
+          alertIfNewlyPending: true
+        });
+      }
+      return { ...shifts, restaurantOverview: restOv };
     } catch (err) {
       notify(err.message, true);
       return null;
@@ -942,6 +1399,8 @@ export default function App() {
         ...cart,
         {
           id: product.id,
+          itemType: product.itemType || 'physical',
+          elaboratedProductId: product.elaboratedProductId || null,
           producto: product.producto,
           descripcion: product.descripcion || '',
           precio: Number(product.precio),
@@ -949,6 +1408,28 @@ export default function App() {
         }
       ]);
     }
+  };
+
+  const handleAddCustomToCart = ({ producto, descripcion = '', precio }) => {
+    const cleanName = String(producto || '').trim();
+    const numericPrice = Number(precio);
+    if (!cleanName || !Number.isFinite(numericPrice) || numericPrice <= 0) {
+      notify('Indica un monto válido mayor a 0.', true);
+      return;
+    }
+    const serviceId = `service:billiard:${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+    persistCart([
+      ...cart,
+      {
+        id: serviceId,
+        isService: true,
+        producto: cleanName,
+        descripcion: String(descripcion || '').trim(),
+        precio: numericPrice,
+        cantidad: 1
+      }
+    ]);
+    notify(`${cleanName} añadida a la cesta`);
   };
 
   const handleUpdateQty = (productId, newQty) => {
@@ -1213,6 +1694,160 @@ export default function App() {
     }
   };
 
+  // Elaboración
+  const handleSaveElaborated = async (editingId, payload) => {
+    try {
+      if (editingId) {
+        await apiFetch(`/api/elaboration/products/${encodeURIComponent(editingId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        notify('Producto elaborado actualizado');
+      } else {
+        await apiFetch('/api/elaboration/products', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        notify('Producto elaborado creado');
+      }
+      await loadForUser(authState.user);
+      return true;
+    } catch (err) {
+      notify(err.message, true);
+      return false;
+    }
+  };
+
+  const handleDeleteElaborated = async (item) => {
+    if (!window.confirm(`¿Eliminar el producto elaborado "${item.nombre}"?`)) return;
+    try {
+      await apiFetch(`/api/elaboration/products/${encodeURIComponent(item.id)}`, {
+        method: 'DELETE'
+      });
+      await loadForUser(authState.user);
+      notify('Producto elaborado eliminado');
+    } catch (err) {
+      notify(err.message, true);
+    }
+  };
+
+  const handleCreateRecipeCategory = async (payload) => {
+    try {
+      const body =
+        typeof payload === 'string'
+          ? { nombre: payload }
+          : { nombre: payload?.nombre, imagen: payload?.imagen || '' };
+      const created = await apiFetch('/api/elaboration/recipe-categories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      await loadForUser(authState.user);
+      notify(`Categoría de recetas "${created.nombre}" creada`);
+      return created;
+    } catch (err) {
+      notify(err.message, true);
+      return null;
+    }
+  };
+
+  const handleUpdateRecipeCategory = async (id, payload) => {
+    try {
+      const body =
+        typeof payload === 'string'
+          ? { nombre: payload }
+          : { nombre: payload?.nombre, imagen: payload?.imagen ?? '' };
+      await apiFetch(`/api/elaboration/recipe-categories/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      await loadForUser(authState.user);
+      notify('Categoría de recetas actualizada');
+      return true;
+    } catch (err) {
+      notify(err.message, true);
+      return false;
+    }
+  };
+
+  const handleDeleteRecipeCategory = async (cat) => {
+    if (
+      !window.confirm(
+        `¿Eliminar la categoría de recetas "${cat.nombre}"? Las recetas asignadas quedarán sin categoría.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await apiFetch(`/api/elaboration/recipe-categories/${encodeURIComponent(cat.id)}`, {
+        method: 'DELETE'
+      });
+      await loadForUser(authState.user);
+      notify('Categoría de recetas eliminada');
+    } catch (err) {
+      notify(err.message, true);
+    }
+  };
+
+  const handleSaveElaborationIngredient = async (editingId, payload) => {
+    try {
+      if (editingId) {
+        await apiFetch(`/api/elaboration/ingredients/${encodeURIComponent(editingId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        notify('Insumo de elaboración actualizado');
+      } else {
+        await apiFetch('/api/elaboration/ingredients', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        notify('Insumo de elaboración creado');
+      }
+      await loadForUser(authState.user);
+      return true;
+    } catch (err) {
+      notify(err.message, true);
+      return false;
+    }
+  };
+
+  const handleDeleteElaborationIngredient = async (item) => {
+    if (!window.confirm(`¿Eliminar el insumo "${item.nombre}" del Inventario de Elaboración?`)) {
+      return;
+    }
+    try {
+      await apiFetch(`/api/elaboration/ingredients/${encodeURIComponent(item.id)}`, {
+        method: 'DELETE'
+      });
+      await loadForUser(authState.user);
+      notify('Insumo de elaboración eliminado');
+    } catch (err) {
+      notify(err.message, true);
+    }
+  };
+
+  const handleAdjustElaborationIngredient = async (id, payload) => {
+    try {
+      await apiFetch(`/api/elaboration/ingredients/${encodeURIComponent(id)}/adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      await loadForUser(authState.user);
+      notify('Inventario de elaboración actualizado');
+      return true;
+    } catch (err) {
+      notify(err.message, true);
+      return false;
+    }
+  };
+
   // Config
   const handleSaveConfig = async (payload) => {
     try {
@@ -1251,27 +1886,71 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      <Sidebar
-        activeTab={effectiveTab}
-        onSelectTab={handleNavigate}
-        onLogout={handleLogout}
-        mobileOpen={mobileOpen}
-        onCloseMobile={() => setMobileOpen(false)}
-        lowStockCount={lowStockCount}
-        shiftSalesCount={shiftSales.length}
-        pendingShiftRequestsCount={
-          (Array.isArray(shiftState.pendingRequests) ? shiftState.pendingRequests.length : 0) +
-          (Array.isArray(shiftState.pendingCloseRequests)
-            ? shiftState.pendingCloseRequests.length
-            : 0)
-        }
-        businessName={config?.businessName}
-        currentUser={currentUser}
-      />
+      {!isFullscreen && (
+        <Sidebar
+          activeTab={effectiveTab}
+          onSelectTab={handleNavigate}
+          onLogout={handleLogout}
+          mobileOpen={mobileOpen}
+          onCloseMobile={() => setMobileOpen(false)}
+          lowStockCount={lowStockCount}
+          shiftSalesCount={shiftSales.length}
+          openTablesCount={(restaurantOverview.tables || []).filter((t) => t.estado !== 'libre').length}
+          pendingBillRequestsCount={(restaurantOverview.tables || []).reduce(
+            (sum, t) =>
+              sum + (t.openAccounts || []).filter((acc) => acc.estado === 'pendiente_cobro').length,
+            0
+          )}
+          pendingKdsCount={
+            (kdsOrders || []).filter(
+              (o) =>
+                o.destinoKds !== 'bar' &&
+                (o.estado === 'pendiente' || o.estado === 'en_preparacion')
+            ).length
+          }
+          pendingBarKdsCount={
+            (kdsOrders || []).filter(
+              (o) =>
+                o.destinoKds === 'bar' &&
+                (o.estado === 'pendiente' || o.estado === 'en_preparacion')
+            ).length
+          }
+          pendingShiftRequestsCount={
+            (Array.isArray(shiftState.pendingRequests) ? shiftState.pendingRequests.length : 0) +
+            (Array.isArray(shiftState.pendingCloseRequests)
+              ? shiftState.pendingCloseRequests.length
+              : 0)
+          }
+          businessName={config?.businessName}
+          currentUser={currentUser}
+          config={config}
+          hasActiveCashierShift={Boolean(
+            currentUser.rol === 'Cajera' &&
+              shiftState.activeShift &&
+              shiftState.activeShift.userId === currentUser.id
+          )}
+          onAddBilliardToCart={(item) => {
+            handleAddCustomToCart(item);
+            if (effectiveTab !== 'tpv') {
+              handleNavigate('tpv');
+            }
+          }}
+        />
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar
           title={PAGE_TITLES[effectiveTab] || 'La Guajira'}
+          isTpvView={effectiveTab === 'tpv'}
+          activeShift={shiftState.activeShift}
+          hasPendingCloseRequest={Boolean(
+            shiftState.activeShift &&
+              shiftState.activeCloseRequest &&
+              shiftState.activeCloseRequest.turnoId === shiftState.activeShift.id &&
+              shiftState.activeCloseRequest.estado === 'pending'
+          )}
+          onOpenRecount={() => tpvActionsRef.current?.openRecountModal?.()}
+          onOpenEndShift={() => tpvActionsRef.current?.openEndShiftModal?.()}
           onOpenMobile={() => setMobileOpen(true)}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
@@ -1312,11 +1991,15 @@ export default function App() {
           )}
           {effectiveTab === 'tpv' && (
             <TpvPage
+              actionsRef={tpvActionsRef}
               products={products}
-              categoryList={categories}
+              elaboratedProducts={elaboratedProducts}
+              restaurantOverview={restaurantOverview}
+              categoryList={[...categories, ...recipeCategories]}
               config={config}
               cart={cart}
               onAddToCart={handleAddToCart}
+              onAddCustomToCart={handleAddCustomToCart}
               onUpdateQty={handleUpdateQty}
               onClearCart={() => persistCart([])}
               onCompleteSale={handleCompleteSale}
@@ -1405,6 +2088,90 @@ export default function App() {
               onRefresh={() => loadForUser(currentUser)}
             />
           )}
+          {effectiveTab === 'elaboration' && (
+            <ElaborationOverviewPage
+              ingredients={elaborationIngredients}
+              soldProducts={soldElaboratedProducts}
+              config={config}
+              onRefresh={() => loadForUser(currentUser)}
+            />
+          )}
+          {effectiveTab === 'elaboration-products' && (
+            <ElaborationProductsPage
+              elaboratedProducts={elaboratedProducts}
+              elaborationIngredients={elaborationIngredients}
+              categories={recipeCategories}
+              config={config}
+              canEdit={currentUser.rol === 'Administrador'}
+              onSaveElaborated={handleSaveElaborated}
+              onDeleteElaborated={handleDeleteElaborated}
+              onUploadImage={handleUploadImage}
+              onNotify={notify}
+            />
+          )}
+          {effectiveTab === 'elaboration-recipe-categories' && (
+            <ElaborationCategoriesPage
+              categories={recipeCategories}
+              ingredients={elaboratedProducts}
+              title="Categorías de Recetas"
+              subtitle="Categorías exclusivas para clasificar los productos elaborados y recetas"
+              placeholder="Nueva categoría (ej: Pizzas, Platos fuertes)..."
+              emptyText="Aún no has creado categorías de recetas. Crea la primera para poder seleccionarla en Productos y Recetas."
+              itemLabelSingular="receta"
+              itemLabelPlural="recetas"
+              onCreateCategory={handleCreateRecipeCategory}
+              onUpdateCategory={handleUpdateRecipeCategory}
+              onDeleteCategory={handleDeleteRecipeCategory}
+              onUploadImage={handleUploadImage}
+              onNotify={notify}
+            />
+          )}
+          {effectiveTab === 'elaboration-inventory' && (
+            <ElaborationInventoryPage
+              ingredients={elaborationIngredients}
+              movements={elaborationMovements}
+              config={config}
+              canManageCatalog={currentUser.rol === 'Administrador' || currentUser.rol === 'Almacenero'}
+              onSaveIngredient={handleSaveElaborationIngredient}
+              onDeleteIngredient={handleDeleteElaborationIngredient}
+              onAdjustIngredient={handleAdjustElaborationIngredient}
+              onRefresh={() => loadForUser(currentUser)}
+            />
+          )}
+          {effectiveTab === 'restaurant-tables' && (
+            <RestaurantTablesPage
+              overview={restaurantOverview}
+              physicalProducts={products}
+              elaboratedProducts={elaboratedProducts}
+              categoryList={[...categories, ...recipeCategories]}
+              config={config}
+              currentUser={currentUser}
+              focusAccountId={focusRestaurantAccountId}
+              onClearFocusAccount={() => setFocusRestaurantAccountId(null)}
+              resetViewSignal={resetTablesViewSeq}
+              closedAccountId={closedAccountId}
+              onRefresh={() => loadForUser(currentUser)}
+              onNotify={notify}
+            />
+          )}
+          {effectiveTab === 'kds' && (
+            <KitchenDisplayPage
+              station="cocina"
+              orders={kdsOrders}
+              currentUser={currentUser}
+              onRefresh={() => loadForUser(currentUser)}
+              onNotify={notify}
+            />
+          )}
+          {effectiveTab === 'kds-bar' && (
+            <KitchenDisplayPage
+              station="bar"
+              orders={kdsOrders}
+              currentUser={currentUser}
+              onRefresh={() => loadForUser(currentUser)}
+              onNotify={notify}
+            />
+          )}
           {effectiveTab === 'users' && (
             <UsersPage
               users={users}
@@ -1422,6 +2189,70 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <ReadyOrderAlertModal
+        alerts={readyOrderAlerts}
+        onDismiss={() => setReadyOrderAlerts([])}
+        onOpenKds={(station) => {
+          setReadyOrderAlerts([]);
+          handleNavigate(station === 'bar' ? 'kds-bar' : 'kds');
+        }}
+      />
+
+      <NewKdsOrderAlertModal
+        alerts={newKdsOrderAlerts}
+        onDismiss={() => setNewKdsOrderAlerts([])}
+        onOpenKds={(station) => {
+          setNewKdsOrderAlerts([]);
+          handleNavigate(station === 'bar' ? 'kds-bar' : 'kds');
+        }}
+      />
+
+      <BillRequestAlertModal
+        alerts={billRequestAlerts}
+        config={config}
+        onDismiss={() => setBillRequestAlerts([])}
+        onOpenAccount={(accountId) => {
+          setBillRequestAlerts([]);
+          setFocusRestaurantAccountId(accountId);
+          handleNavigate('restaurant-tables');
+        }}
+      />
+
+      <AccountPaidAlertModal
+        alerts={paidAccountAlerts}
+        config={config}
+        onDismiss={() => {
+          setPaidAccountAlerts([]);
+          setResetTablesViewSeq((n) => n + 1);
+          handleNavigate('restaurant-tables');
+        }}
+        onGoToTables={() => {
+          setPaidAccountAlerts([]);
+          setResetTablesViewSeq((n) => n + 1);
+          handleNavigate('restaurant-tables');
+        }}
+      />
+
+      <ShiftRequestAlertModal
+        alerts={shiftRequestAlerts}
+        config={config}
+        onDismiss={() => setShiftRequestAlerts([])}
+        onOpenRequests={() => {
+          setShiftRequestAlerts([]);
+          handleNavigate('shift-requests');
+        }}
+      />
+
+      <CashierShiftResponseAlertModal
+        alerts={cashierResponseAlerts}
+        config={config}
+        onDismiss={() => setCashierResponseAlerts((prev) => prev.slice(1))}
+        onOpenTpv={() => {
+          setCashierResponseAlerts((prev) => prev.slice(1));
+          handleNavigate('tpv');
+        }}
+      />
 
       {toast && (
         <div

@@ -27,6 +27,9 @@ test('createShiftRequest crea solicitud pendiente y es idempotente si ya existe 
   db.withTransaction = async (fn) => {
     const fakeClient = {
       async query(sql, params = []) {
+        if (sql.includes('FROM table_accounts acc')) {
+          return { rowCount: 0, rows: [] };
+        }
         if (sql.includes('FROM shifts WHERE fecha_fin IS NULL')) {
           return { rowCount: 0, rows: [] };
         }
@@ -126,6 +129,9 @@ test('asignar inventario guarda el reconteo, cajera puede rechazarlo y luego ace
   db.withTransaction = async (fn) => {
     const fakeClient = {
       async query(sql, params = []) {
+        if (sql.includes('FROM table_accounts acc')) {
+          return { rowCount: 0, rows: [] };
+        }
         if (sql.includes('FROM shifts WHERE fecha_fin IS NULL')) {
           return createdShift ? { rowCount: 1, rows: [createdShift] } : { rowCount: 0, rows: [] };
         }
@@ -268,6 +274,9 @@ test('startShift bloquea a una Cajera si no tiene una solicitud aprobada por el 
   db.withTransaction = async (fn) => {
     const fakeClient = {
       async query(sql) {
+        if (sql.includes('FROM table_accounts acc')) {
+          return { rowCount: 0, rows: [] };
+        }
         if (sql.includes('FROM shifts WHERE fecha_fin IS NULL')) {
           return { rowCount: 0, rows: [] };
         }
@@ -350,6 +359,9 @@ test('solicitud de cierre de turno genera cuadre completo y el Administrador pue
               }
             ]
           };
+        }
+        if (sql.includes('FROM table_accounts acc')) {
+          return { rowCount: 0, rows: [] };
         }
         if (sql.includes('FROM shifts WHERE fecha_fin IS NULL')) {
           return activeShiftRow.fecha_fin === null
@@ -540,6 +552,212 @@ test('solicitud de cierre de turno genera cuadre completo y el Administrador pue
     assert.ok(Buffer.isBuffer(pdfBuffer));
     assert.ok(pdfBuffer.length > 1000, 'El PDF debe tener contenido válido');
     assert.equal(pdfBuffer.subarray(0, 5).toString('utf8'), '%PDF-');
+  } finally {
+    db.withTransaction = originalTx;
+  }
+});
+
+test('createShiftCloseRequest bloquea el cierre de turno si existe una mesa ocupada', async () => {
+  const originalTx = db.withTransaction;
+  const activeShiftRow = {
+    id: 'shift-busy-1',
+    user_id: cashier.id,
+    usuario: cashier.usuario,
+    nombre_completo: 'Laura Pérez',
+    rol: 'Cajera',
+    fecha_inicio: new Date().toISOString(),
+    fecha_fin: null,
+    fondo_inicial: '0.00',
+    ventas_count: 0,
+    total_vendido: '0.00'
+  };
+
+  db.withTransaction = async (fn) => {
+    const fakeClient = {
+      async query(sql) {
+        if (sql.includes('FROM shifts WHERE fecha_fin IS NULL')) {
+          return { rowCount: 1, rows: [activeShiftRow] };
+        }
+        if (sql.includes('FROM table_accounts acc')) {
+          return {
+            rowCount: 1,
+            rows: [{ numero_cuenta: 'CTA-0002', mesa_nombre: 'Mesa 2', area_nombre: 'Salón' }]
+          };
+        }
+        throw new Error(`Consulta inesperada: ${sql}`);
+      }
+    };
+    return fn(fakeClient);
+  };
+
+  try {
+    await assert.rejects(
+      () =>
+        storage.createShiftCloseRequest(cashier, {
+          dineroActual: 0,
+          desgloseBilletes: {}
+        }),
+      (err) =>
+        err.statusCode === 409 &&
+        err.code === 'OCCUPIED_TABLES_OPEN' &&
+        /Mesa 2/.test(err.message) &&
+        /cobrar el ticket/i.test(err.message)
+    );
+  } finally {
+    db.withTransaction = originalTx;
+  }
+});
+
+test('createShiftCloseRequest clasifica ventasPorArea en bar, cocina, productos y billar', async () => {
+  const originalTx = db.withTransaction;
+  const activeShiftRow = {
+    id: 'shift-areas-1',
+    user_id: cashier.id,
+    usuario: cashier.usuario,
+    nombre_completo: 'Laura Pérez',
+    rol: 'Cajera',
+    fecha_inicio: new Date(Date.now() - 1800 * 1000).toISOString(),
+    fecha_fin: null,
+    fondo_inicial: '0.00',
+    ventas_count: 2,
+    total_vendido: '1750.00',
+    chequeo_inventario: null,
+    reconteos: []
+  };
+
+  db.withTransaction = async (fn) => {
+    const fakeClient = {
+      async query(sql, params = []) {
+        if (sql.includes('INSERT INTO config')) {
+          return { rowCount: 0, rows: [] };
+        }
+        if (sql.includes('SELECT * FROM config WHERE id = 1')) {
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                id: 1,
+                business_name: 'La Guajira',
+                currency_symbol: 'CUP',
+                currency_position: 'after',
+                ticket_format: 'ticket80',
+                next_ticket_number: 1,
+                allow_negative_stock: false
+              }
+            ]
+          };
+        }
+        if (sql.includes('FROM table_accounts acc')) return { rowCount: 0, rows: [] };
+        if (sql.includes('FROM shifts WHERE fecha_fin IS NULL')) {
+          return { rowCount: 1, rows: [activeShiftRow] };
+        }
+        if (sql.includes('FROM shift_close_requests') && sql.includes("estado = 'pending'")) {
+          return { rowCount: 0, rows: [] };
+        }
+        if (sql.includes('FROM sales WHERE turno_id = $1')) {
+          return {
+            rowCount: 2,
+            rows: [
+              { id: 'sale-a1', total: '1250.00', metodo_pago: 'efectivo', es_reconteo_inventario: false, es_cierre_reconteo: false },
+              { id: 'sale-a2', total: '500.00', metodo_pago: 'efectivo', es_reconteo_inventario: false, es_cierre_reconteo: false }
+            ]
+          };
+        }
+        if (sql.includes('FROM sale_items WHERE sale_id = ANY')) {
+          return {
+            rowCount: 4,
+            rows: [
+              { sale_id: 'sale-a1', item_type: 'elaborated', elaborated_product_id: 'elab-mojito', product_id: null, producto: 'Mojito', precio: '250.00', cantidad: '2.000', subtotal: '500.00', precio_costo: '80.00' },
+              { sale_id: 'sale-a1', item_type: 'elaborated', elaborated_product_id: 'elab-pizza', product_id: null, producto: 'Pizza', precio: '600.00', cantidad: '1.000', subtotal: '600.00', precio_costo: '200.00' },
+              { sale_id: 'sale-a1', item_type: 'physical', product_id: 'p-agua', elaborated_product_id: null, producto: 'Agua', precio: '150.00', cantidad: '1.000', subtotal: '150.00', precio_costo: '60.00' },
+              { sale_id: 'sale-a2', item_type: 'service', product_id: null, elaborated_product_id: null, producto: 'Mesa de billar (1h)', precio: '500.00', cantidad: '1.000', subtotal: '500.00', precio_costo: '0.00' }
+            ]
+          };
+        }
+        if (sql.includes('FROM elaborated_products WHERE id = ANY')) {
+          return {
+            rowCount: 2,
+            rows: [
+              { id: 'elab-mojito', destino_kds: 'bar' },
+              { id: 'elab-pizza', destino_kds: 'cocina' }
+            ]
+          };
+        }
+        if (sql.includes('FROM products ORDER BY producto ASC')) {
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                id: 'p-agua',
+                producto: 'Agua',
+                precio: '150.00',
+                precio_costo: '60.00',
+                descripcion: '',
+                categoria: 'Bebidas',
+                imagen: '',
+                activo: true,
+                controlar_stock: true,
+                stock: '9.000',
+                stock_minimo: '2.000',
+                unidad: 'ud.',
+                version: 1,
+                creado_en: new Date().toISOString(),
+                actualizado_en: new Date().toISOString()
+              }
+            ]
+          };
+        }
+        if (sql.includes('INSERT INTO shift_close_requests')) {
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                id: params[0],
+                turno_id: params[1],
+                user_id: params[2],
+                usuario: params[3],
+                nombre_completo: params[4],
+                rol: params[5],
+                estado: 'pending',
+                dinero_contado: String(params[6]),
+                total_esperado: String(params[7]),
+                diferencia: String(params[8]),
+                desglose_billetes: JSON.parse(params[9]),
+                cuadre_caja: JSON.parse(params[10]),
+                notas_cajero: params[11],
+                notas_admin: '',
+                revisado_por_id: null,
+                revisado_por: null,
+                creado_en: params[12],
+                revisado_en: null,
+                actualizado_en: params[12]
+              }
+            ]
+          };
+        }
+        throw new Error(`Consulta inesperada: ${sql}`);
+      }
+    };
+    return fn(fakeClient);
+  };
+
+  try {
+    const created = await storage.createShiftCloseRequest(cashier, {
+      dineroActual: 1750,
+      desgloseBilletes: { 1000: 1, 500: 1, 200: 1, 50: 1 }
+    });
+    const areas = created.cuadreCaja.ventasPorArea;
+    assert.deepEqual(areas.bar, { count: 1, unidades: 2, total: 500 });
+    assert.deepEqual(areas.cocina, { count: 1, unidades: 1, total: 600 });
+    assert.deepEqual(areas.productos, { count: 1, unidades: 1, total: 150 });
+    assert.deepEqual(areas.billar, { count: 1, unidades: 1, total: 500 });
+
+    const pdfBuffer = await generateShiftClosePdfBuffer(
+      created,
+      { businessName: 'La Guajira', currencySymbol: 'CUP', currencyPosition: 'after' },
+      []
+    );
+    assert.ok(Buffer.isBuffer(pdfBuffer) && pdfBuffer.length > 1000);
   } finally {
     db.withTransaction = originalTx;
   }

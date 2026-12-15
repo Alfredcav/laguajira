@@ -6,7 +6,13 @@ const crypto = require('node:crypto');
 
 const db = require('./lib/db');
 const storage = require('./lib/storage');
-const { generateSalePdf, generateShiftClosePdfBuffer } = require('./lib/pdf');
+const {
+  generateSalePdf,
+  generateShiftClosePdfBuffer,
+  generateInventoryMovementsPdfBuffer
+} = require('./lib/pdf');
+const { handleElaborationRoutes } = require('./lib/routes/elaborationRoutes');
+const { handleRestaurantRoutes } = require('./lib/routes/restaurantRoutes');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -124,7 +130,46 @@ function isRoleAllowed(rol, method, pathname) {
     if (method === 'GET' && pathname === '/api/products') return true;
     if (method === 'GET' && pathname === '/api/inventory/movements') return true;
     if (method === 'POST' && /^\/api\/inventory\/[^/]+\/adjust$/.test(pathname)) return true;
-    if (method === 'GET' && (pathname === '/api/export/inventario.csv' || pathname === '/api/export/inventario.json')) return true;
+    if (
+      method === 'GET' &&
+      (pathname === '/api/export/inventario.csv' ||
+        pathname === '/api/export/inventario.json' ||
+        pathname === '/api/export/inventario.pdf')
+    ) {
+      return true;
+    }
+    if (
+      method === 'GET' &&
+      (pathname === '/api/elaboration/categories' ||
+        pathname === '/api/elaboration/recipe-categories' ||
+        pathname === '/api/elaboration/ingredients' ||
+        pathname === '/api/elaboration/products' ||
+        /^\/api\/elaboration\/products\/[^/]+$/.test(pathname) ||
+        pathname === '/api/elaboration/sold-products' ||
+        pathname === '/api/elaboration/movements' ||
+        pathname === '/api/elaboration/movements/pdf')
+    ) {
+      return true;
+    }
+    if (
+      method === 'POST' &&
+      (pathname === '/api/elaboration/categories' ||
+        pathname === '/api/elaboration/ingredients' ||
+        /^\/api\/elaboration\/ingredients\/[^/]+\/adjust$/.test(pathname) ||
+        pathname === '/api/upload')
+    ) {
+      return true;
+    }
+    if (
+      method === 'PUT' &&
+      (/^\/api\/elaboration\/categories\/[^/]+$/.test(pathname) ||
+        /^\/api\/elaboration\/ingredients\/[^/]+$/.test(pathname))
+    ) {
+      return true;
+    }
+    if (method === 'DELETE' && /^\/api\/elaboration\/categories\/[^/]+$/.test(pathname)) {
+      return true;
+    }
     return false;
   }
   if (rol === 'Cajera') {
@@ -132,11 +177,39 @@ function isRoleAllowed(rol, method, pathname) {
     if (method === 'GET' && pathname === '/api/info') return true;
     if (method === 'GET' && pathname === '/api/products') return true;
     if (method === 'GET' && pathname === '/api/categories') return true;
+    if (method === 'GET' && (pathname === '/api/elaboration/products' || pathname === '/api/elaboration/recipe-categories')) return true;
     if (method === 'GET' && (pathname === '/api/shifts/status' || pathname === '/api/shifts/current-sales' || pathname === '/api/shifts/requests' || pathname === '/api/shifts/close-requests')) return true;
     if (method === 'POST' && (pathname === '/api/shifts/start' || pathname === '/api/shifts/recount' || pathname === '/api/shifts/end' || pathname === '/api/shifts/requests' || pathname === '/api/shifts/close-requests')) return true;
     if (method === 'POST' && /^\/api\/shifts\/requests\/[^/]+\/(cancel|accept|reject-inventory)$/.test(pathname)) return true;
     if (method === 'POST' && /^\/api\/shifts\/close-requests\/[^/]+\/cancel$/.test(pathname)) return true;
     if (method === 'POST' && pathname === '/api/sales') return true;
+    // Restaurante: ver mesas, consultar lo consumido en una cuenta, reabrir mesa pendiente y cobrar (sin abrir subcuentas ni editar consumos)
+    if (method === 'GET' && (pathname === '/api/restaurant/overview' || /^\/api\/restaurant\/accounts\/[^/]+$/.test(pathname) || pathname === '/api/kds/orders')) return true;
+    if (method === 'POST' && /^\/api\/restaurant\/accounts\/[^/]+\/(checkout|reopen)$/.test(pathname)) return true;
+    return false;
+  }
+  if (rol === 'Camarero') {
+    if (method === 'GET' && pathname === '/api/events') return true;
+    if (method === 'GET' && pathname === '/api/info') return true;
+    if (method === 'GET' && (pathname === '/api/products' || pathname === '/api/categories' || pathname === '/api/elaboration/products' || pathname === '/api/elaboration/recipe-categories')) return true;
+    if (method === 'GET' && (pathname === '/api/restaurant/overview' || /^\/api\/restaurant\/accounts\/[^/]+$/.test(pathname) || pathname === '/api/kds/orders')) return true;
+    if (method === 'POST' && /^\/api\/restaurant\/tables\/[^/]+\/open$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/api\/restaurant\/accounts\/[^/]+\/(items|send-kitchen|request-bill|transfer|split|cancel)$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/api\/restaurant\/accounts\/[^/]+\/items\/[^/]+\/deliver$/.test(pathname)) return true;
+    if ((method === 'PUT' || method === 'DELETE') && /^\/api\/restaurant\/accounts\/[^/]+\/items\/[^/]+$/.test(pathname)) return true;
+    return false;
+  }
+  if (rol === 'Cocinero' || rol === 'Bartender') {
+    if (method === 'GET' && pathname === '/api/events') return true;
+    if (method === 'GET' && pathname === '/api/info') return true;
+    if (method === 'GET' && (pathname === '/api/products' || pathname === '/api/kds/orders')) return true;
+    if (
+      method === 'PATCH' &&
+      (/^\/api\/kds\/orders\/[^/]+\/status$/.test(pathname) ||
+        /^\/api\/kds\/order-items\/[^/]+\/status$/.test(pathname))
+    ) {
+      return true;
+    }
     return false;
   }
   return false;
@@ -204,6 +277,9 @@ const ALLOWED_SSE_EVENTS = new Set([
   'inventory:changed',
   'shift:changed',
   'categories:changed',
+  'elaboration:changed',
+  'tables:changed',
+  'kds:changed',
   'system:status'
 ]);
 
@@ -320,7 +396,18 @@ function createSseHub() {
             type: eventName,
             ts: new Date().toISOString(),
             action: String(payload.action || 'updated'),
-            ...(payload.id ? { id: String(payload.id) } : {})
+            ...(payload.id ? { id: String(payload.id) } : {}),
+            ...(eventName === 'tables:changed' && payload.action === 'account-checked-out'
+              ? {
+                  mesaNombre: String(payload.mesaNombre || ''),
+                  areaNombre: String(payload.areaNombre || ''),
+                  numeroCuenta: String(payload.numeroCuenta || ''),
+                  etiqueta: String(payload.etiqueta || ''),
+                  numeroTicket: String(payload.numeroTicket || ''),
+                  total: Number(payload.total || 0),
+                  cobradoPor: String(payload.cobradoPor || '')
+                }
+              : {})
           };
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(safePayload)}\n\n`;
     for (const client of Array.from(clients)) {
@@ -621,11 +708,26 @@ function parseSalePayload(body, req = null) {
     }
     const subtotal = storage.roundCurrency(cantidad * precio);
     total = storage.roundCurrency(total + subtotal);
+    const rawId = raw.id ? String(raw.id).trim() : '';
+    const rawElabId = raw.elaboratedProductId ? String(raw.elaboratedProductId).trim() : '';
+    const isElaborated =
+      raw.itemType === 'elaborated' || Boolean(rawElabId) || rawId.startsWith('elab:');
+    const resolvedElabId = isElaborated
+      ? rawElabId || (rawId.startsWith('elab:') ? rawId.slice('elab:'.length) : '')
+      : null;
+    const isService = !isElaborated && (raw.itemType === 'service' || !rawId || rawId.startsWith('service:'));
+    const itemId = !isElaborated && !isService ? rawId : null;
     items.push({
-      id: raw.id || null,
+      id: itemId,
+      itemType: isElaborated ? 'elaborated' : isService ? 'service' : 'physical',
+      elaboratedProductId: resolvedElabId || null,
       producto,
       descripcion: String(raw.descripcion || '').trim(),
+      observaciones: String(raw.observaciones || '').trim(),
       precio,
+      ...(raw.precioCosto !== undefined && Number.isFinite(Number(raw.precioCosto))
+        ? { precioCosto: storage.roundCurrency(Number(raw.precioCosto)) }
+        : {}),
       cantidad,
       subtotal
     });
@@ -1481,6 +1583,9 @@ async function handleApi(req, res, urlObj, sessions, sseHub) {
         sseHub?.broadcast('sales:changed', { action: 'created', id: saleResult.sale?.id });
         sseHub?.broadcast('products:changed', { action: 'stock-updated' });
         sseHub?.broadcast('inventory:changed', { action: 'sale', id: saleResult.sale?.id });
+        if (parsed.items.some((i) => i.itemType === 'elaborated')) {
+          sseHub?.broadcast('elaboration:changed', { action: 'sale', id: saleResult.sale?.id });
+        }
         if (saleResult.activeShift) {
           sseHub?.broadcast('shift:changed', { action: 'sale', id: saleResult.activeShift.id });
         }
@@ -1534,6 +1639,22 @@ async function handleApi(req, res, urlObj, sessions, sseHub) {
     const json = JSON.stringify(await storage.getProducts(), null, 2);
     return sendDownloadText(res, 200, json, 'application/json; charset=utf-8', 'productos-tpv.json');
   }
+  if (method === 'GET' && pathname === '/api/export/inventario.pdf') {
+    const [movements, config] = await Promise.all([
+      storage.getInventoryMovements(),
+      storage.getConfig()
+    ]);
+    const pdfBuffer = await generateInventoryMovementsPdfBuffer(movements, config);
+    const disposition = urlObj.searchParams.get('download') === '1' ? 'attachment' : 'inline';
+    res.writeHead(200, {
+      'Content-Type': 'application/pdf',
+      'Content-Length': pdfBuffer.length,
+      'Content-Disposition': `${disposition}; filename="historial-movimientos-inventario.pdf"`,
+      'Cache-Control': 'no-store'
+    });
+    res.end(pdfBuffer);
+    return;
+  }
   if (method === 'GET' && pathname === '/api/export/inventario.csv') {
     const csv = await storage.buildInventoryMovementsCsv();
     return sendDownloadText(
@@ -1553,6 +1674,22 @@ async function handleApi(req, res, urlObj, sessions, sseHub) {
       'application/json; charset=utf-8',
       'movimientos-inventario.json'
     );
+  }
+
+  // Rutas delegadas: Elaboración, Restaurante (Mesas) y Cocina (KDS)
+  const routeCtx = {
+    currentUser,
+    sseHub,
+    readJsonBody,
+    sendJson,
+    sendError,
+    sendRouteError
+  };
+  if (await handleElaborationRoutes(req, res, urlObj, routeCtx)) {
+    return;
+  }
+  if (await handleRestaurantRoutes(req, res, urlObj, routeCtx)) {
+    return;
   }
 
   return sendError(res, 404, 'Ruta API no encontrada.');
