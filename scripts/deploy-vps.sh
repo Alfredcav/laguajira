@@ -97,9 +97,17 @@ if ! docker compose run --rm --no-deps tpv-app npm run db:migrate; then
   exit 1
 fi
 
-# Reemplazar únicamente el contenedor de la aplicación (nunca tocar tpv-db ni volúmenes)
-log "Reiniciando únicamente tpv-app con la nueva versión..."
-docker compose up -d --no-deps tpv-app
+# Reemplazar únicamente el contenedor de la aplicación con la imagen recién compilada (nunca tocar tpv-db ni volúmenes)
+log "Reiniciando únicamente tpv-app con la nueva imagen..."
+EXPECTED_IMAGE_ID="$(docker image inspect lagujira-tpv-app:latest --format '{{.Id}}')"
+docker compose up -d --no-deps --force-recreate tpv-app
+
+RUNNING_IMAGE_ID="$(docker inspect "$APP_CONTAINER" --format '{{.Image}}')"
+if [ "$RUNNING_IMAGE_ID" != "$EXPECTED_IMAGE_ID" ]; then
+  log "ERROR: El contenedor activo ($RUNNING_IMAGE_ID) no coincide con la imagen compilada ($EXPECTED_IMAGE_ID)."
+  exit 1
+fi
+log "Contenedor $APP_CONTAINER actualizado a la imagen $RUNNING_IMAGE_ID."
 
 # Verificar salud de la aplicación tras el arranque
 log "Esperando verificación de salud (/api/health)..."
@@ -128,7 +136,7 @@ if [ "$HEALTHY" -ne 1 ]; then
   log "Ejecutando rollback automático al commit anterior $PREV_COMMIT..."
   git reset --hard "$PREV_COMMIT"
   docker compose build tpv-app || true
-  docker compose up -d --no-deps tpv-app || true
+  docker compose up -d --no-deps --force-recreate tpv-app || true
   exit 1
 fi
 
