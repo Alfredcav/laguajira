@@ -108,4 +108,4 @@ jobs:
           APP_DIR="${VPS_APP_DIR:-/opt/laguajira-tpv}"
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
             "${VPS_USER:-root}@${VPS_HOST}" \
-            "set -euo pipefail; cd '$APP_DIR' && git fetch --prune origin main && git show origin/main:scripts/deploy-vps.sh | tr -d '\r' | APP_DIR='$APP_DIR' DEPLOY_BRANCH=main bash -s"
+            "set -euo pipefail; cd '$APP_DIR' && git fetch --prune origin main && git show origin/main:scripts/deploy-vps.sh | tr -d '\r' > /tmp/laguajira-deploy.sh && chmod 700 /tmp/laguajira-deploy.sh && APP_DIR='$APP_DIR' DEPLOY_BRANCH=main bash /tmp/laguajira-deploy.sh"

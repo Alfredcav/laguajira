@@ -90,7 +90,7 @@ fi
 
 # Ejecutar migraciones SQL versionadas e idempotentes con la nueva imagen ANTES de cambiar el contenedor activo
 log "Ejecutando migraciones SQL versionadas (npm run db:migrate)..."
-if ! docker compose run --rm --no-deps tpv-app npm run db:migrate; then
+if ! docker compose run --rm -T --no-deps tpv-app npm run db:migrate </dev/null; then
   log "ERROR: Falló una migración SQL (revertida atómicamente por PostgreSQL). La aplicación anterior sigue activa."
   log "Respaldo disponible en: $BACKUP_FILE"
   git reset --hard "$PREV_COMMIT"
