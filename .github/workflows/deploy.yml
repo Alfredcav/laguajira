@@ -1,0 +1,111 @@
+name: CI/CD Producción La Guajira TPV
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy-main
+  cancel-in-progress: false
+
+jobs:
+  test-and-migrations:
+    name: Validar pruebas, compilación y migraciones PostgreSQL
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: guajira_tpv_test
+          POSTGRES_USER: guajira_test
+          POSTGRES_PASSWORD: ci_test_password_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U guajira_test -d guajira_tpv_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Instalar dependencias del backend
+        run: npm ci --ignore-scripts
+
+      - name: Compilar interfaz frontend (admin-dashboard)
+        run: npm run build
+
+      - name: Ejecutar pruebas unitarias y de servidor
+        run: |
+          node --test \
+            test/db.test.js \
+            test/migrator.test.js \
+            test/pg-test-guard.test.js \
+            test/sale-recovery.test.js \
+            test/server-health.test.js \
+            test/shift-cash-breakdown.test.js \
+            test/shift-requests.test.js \
+            test/elaboration-restaurant.test.js
+
+      - name: Verificar migraciones SQL (ejecución e idempotencia)
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGDATABASE: guajira_tpv_test
+          PGUSER: guajira_test
+          PGPASSWORD: ci_test_password_only
+          PGSSL: 'false'
+        run: |
+          npm run db:migrate
+          npm run db:migrate
+          npm run db:migrate:status
+
+      - name: Ejecutar pruebas de integración PostgreSQL
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGDATABASE: guajira_tpv_test
+          PGUSER: guajira_test
+          PGPASSWORD: ci_test_password_only
+          PGSSL: 'false'
+        run: node --test test/pg.test.js test/tpv.test.js
+
+  deploy:
+    name: Desplegar en VPS de producción
+    needs: test-and-migrations
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configurar clave SSH de despliegue
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Ejecutar despliegue seguro con respaldo y migraciones en VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_APP_DIR: ${{ secrets.VPS_APP_DIR }}
+        run: |
+          APP_DIR="${VPS_APP_DIR:-/opt/laguajira-tpv}"
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${VPS_USER:-root}@${VPS_HOST}" \
+            "set -euo pipefail; cd '$APP_DIR' && git fetch --prune origin main && git show origin/main:scripts/deploy-vps.sh | tr -d '\r' | APP_DIR='$APP_DIR' DEPLOY_BRANCH=main bash -s"

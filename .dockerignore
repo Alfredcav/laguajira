@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+node_modules
+admin-dashboard/node_modules
+public
+datos
+test
+*.log
+*.md
+*.bat

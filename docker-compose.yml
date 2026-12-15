@@ -1,0 +1,60 @@
+name: lagujira
+
+services:
+  tpv-db:
+    image: postgres:16-alpine
+    container_name: lagujira-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: guajira_tpv
+      POSTGRES_USER: guajira
+      POSTGRES_PASSWORD: ${PGPASSWORD}
+      TZ: America/Havana
+    volumes:
+      - lagujira_pgdata:/var/lib/postgresql/data
+    networks:
+      - lagujira_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guajira -d guajira_tpv"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  tpv-app:
+    build: .
+    container_name: lagujira-app
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      TZ: America/Havana
+      COOKIE_SECURE: "true"
+      TPV_DATA_DIR: /var/lib/la-guajira-tpv/datos
+      TPV_SKIP_JSON_MIGRATION: "1"
+      PGHOST: tpv-db
+      PGPORT: 5432
+      PGDATABASE: guajira_tpv
+      PGUSER: guajira
+      PGPASSWORD: ${PGPASSWORD}
+      PGSSL: "false"
+    volumes:
+      - lagujira_data:/var/lib/la-guajira-tpv/datos
+    depends_on:
+      tpv-db:
+        condition: service_healthy
+    networks:
+      - lagujira_internal
+      - ubuntu_backend_network
+
+volumes:
+  lagujira_pgdata:
+    name: lagujira_lagujira_pgdata
+  lagujira_data:
+    name: lagujira_lagujira_data
+
+networks:
+  lagujira_internal:
+    driver: bridge
+  ubuntu_backend_network:
+    external: true

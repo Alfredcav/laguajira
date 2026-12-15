@@ -9,6 +9,8 @@
   "scripts": {
     "start": "node server.js",
     "migrate": "node scripts/migrate-json-to-pg.js",
+    "db:migrate": "node scripts/db-migrate.js",
+    "db:migrate:status": "node scripts/db-migrate.js --status",
     "db:clean": "node scripts/clean-db.js",
     "build": "node scripts/build-ui.js",
     "build:ui": "node scripts/build-ui.js",
