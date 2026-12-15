@@ -97,7 +97,14 @@ jobs:
           chmod 700 ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          for attempt in 1 2 3; do
+            if ssh-keyscan -T 15 -t ed25519,rsa -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null && [ -s ~/.ssh/known_hosts ]; then
+              break
+            fi
+            echo "Reintentando ssh-keyscan ($attempt/3)..."
+            sleep 3
+          done
+          test -s ~/.ssh/known_hosts
 
       - name: Ejecutar despliegue seguro con respaldo y migraciones en VPS
         env:
