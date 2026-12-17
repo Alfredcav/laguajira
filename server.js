@@ -196,6 +196,7 @@ function isRoleAllowed(rol, method, pathname) {
     if (method === 'POST' && /^\/api\/restaurant\/tables\/[^/]+\/open$/.test(pathname)) return true;
     if (method === 'POST' && /^\/api\/restaurant\/accounts\/[^/]+\/(items|send-kitchen|request-bill|transfer|split|cancel)$/.test(pathname)) return true;
     if (method === 'POST' && /^\/api\/restaurant\/accounts\/[^/]+\/items\/[^/]+\/deliver$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/api\/kds\/orders\/[^/]+\/waiter-deliver$/.test(pathname)) return true;
     if ((method === 'PUT' || method === 'DELETE') && /^\/api\/restaurant\/accounts\/[^/]+\/items\/[^/]+$/.test(pathname)) return true;
     return false;
   }
@@ -280,6 +281,7 @@ const ALLOWED_SSE_EVENTS = new Set([
   'elaboration:changed',
   'tables:changed',
   'kds:changed',
+  'config:changed',
   'system:status'
 ]);
 
@@ -721,6 +723,9 @@ function parseSalePayload(body, req = null) {
       id: itemId,
       itemType: isElaborated ? 'elaborated' : isService ? 'service' : 'physical',
       elaboratedProductId: resolvedElabId || null,
+      ...(isElaborated && (raw.destinoKds === 'bar' || raw.destinoKds === 'cocina')
+        ? { destinoKds: raw.destinoKds }
+        : {}),
       producto,
       descripcion: String(raw.descripcion || '').trim(),
       observaciones: String(raw.observaciones || '').trim(),
@@ -768,6 +773,7 @@ function parseSalePayload(body, req = null) {
     efectivoRecibido,
     cambio,
     notas: String(body.notas || '').trim(),
+    enviarAElaborar: Boolean(body?.enviarAElaborar),
     clientRequestId
   };
 }
@@ -960,6 +966,7 @@ async function handleApi(req, res, urlObj, sessions, sseHub) {
   if (method === 'PUT' && pathname === '/api/config') {
     const body = await readJsonBody(req);
     const updated = await storage.saveConfig(body);
+    sseHub?.broadcast('config:changed', { action: 'updated' });
     return sendJson(res, 200, updated);
   }
 
@@ -1574,6 +1581,7 @@ async function handleApi(req, res, urlObj, sessions, sseHub) {
           efectivoRecibido: parsed.efectivoRecibido,
           cambio: parsed.cambio,
           notas: parsed.notas,
+          enviarAElaborar: parsed.enviarAElaborar,
           clientRequestId: parsed.clientRequestId,
           currentUser
         },
@@ -1585,6 +1593,13 @@ async function handleApi(req, res, urlObj, sessions, sseHub) {
         sseHub?.broadcast('inventory:changed', { action: 'sale', id: saleResult.sale?.id });
         if (parsed.items.some((i) => i.itemType === 'elaborated')) {
           sseHub?.broadcast('elaboration:changed', { action: 'sale', id: saleResult.sale?.id });
+        }
+        if (Array.isArray(saleResult.kitchenOrders) && saleResult.kitchenOrders.length > 0) {
+          sseHub?.broadcast('kds:changed', {
+            action: 'order-created',
+            id: saleResult.kitchenOrders[0].id,
+            ids: saleResult.kitchenOrders.map((o) => o.id)
+          });
         }
         if (saleResult.activeShift) {
           sseHub?.broadcast('shift:changed', { action: 'sale', id: saleResult.activeShift.id });

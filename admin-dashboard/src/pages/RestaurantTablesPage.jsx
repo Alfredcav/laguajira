@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
+import WaiterTablesView from '../components/restaurant/WaiterTablesView';
+import WaiterAccountWorkspace from '../components/restaurant/WaiterAccountWorkspace';
 import { apiFetch } from '../utils/api';
 import { formatDateEs, formatMoney, initialsOf, roundCurrency } from '../utils/format';
 
@@ -64,6 +66,8 @@ export default function RestaurantTablesPage({
   currentUser,
   focusAccountId = null,
   onClearFocusAccount,
+  quickOpenTable = null,
+  onClearQuickOpenTable,
   resetViewSignal = 0,
   closedAccountId = null,
   onRefresh,
@@ -71,6 +75,8 @@ export default function RestaurantTablesPage({
 }) {
   const isAdmin = currentUser?.rol === 'Administrador';
   const isCashier = currentUser?.rol === 'Cajera';
+  const isWaiterUi = currentUser?.rol === 'Camarero';
+  const isSage = isWaiterUi || isCashier;
   const isInfoModalView = isCashier || isAdmin;
   const canCheckout = isCashier;
 
@@ -171,6 +177,17 @@ export default function RestaurantTablesPage({
       onClearFocusAccount?.();
     }
   }, [focusAccountId, onClearFocusAccount]);
+
+  useEffect(() => {
+    if (quickOpenTable && !isInfoModalView) {
+      setActiveAccountId(null);
+      setAccountDetail(null);
+      setOpenTableTarget(quickOpenTable);
+      setOpenGuests(String(Math.min(2, quickOpenTable.capacidad || 2)));
+      setOpenLabel('Principal');
+      onClearQuickOpenTable?.();
+    }
+  }, [quickOpenTable, isInfoModalView, onClearQuickOpenTable]);
 
   useEffect(() => {
     if (!activeAccountId) {
@@ -315,6 +332,29 @@ export default function RestaurantTablesPage({
     }
     return map;
   }, [accountDetail]);
+
+  const draftItemByCatalogKey = useMemo(() => {
+    const map = new Map();
+    const items = Array.isArray(accountDetail?.items) ? accountDetail.items : [];
+    for (const it of items) {
+      if (it.estadoEnvio !== 'borrador') continue;
+      const key =
+        it.itemType === 'elaborated'
+          ? `elab-${it.elaboratedProductId}`
+          : `phys-${it.productId}`;
+      map.set(key, it);
+    }
+    return map;
+  }, [accountDetail]);
+
+  const categoryCountMap = useMemo(() => {
+    const map = new Map();
+    for (const item of allCatalogItems) {
+      if (!item.categoria) continue;
+      map.set(item.categoria, (map.get(item.categoria) || 0) + 1);
+    }
+    return map;
+  }, [allCatalogItems]);
 
   // --- Handlers Configuración Áreas y Mesas ---
   const handleCreateArea = async (e) => {
@@ -785,6 +825,51 @@ export default function RestaurantTablesPage({
 
     return (
       <div className="space-y-4">
+        {isWaiterUi ? (
+          <WaiterAccountWorkspace
+            accountDetail={accountDetail}
+            config={config}
+            busyAction={busyAction}
+            loadingAccount={loadingAccount}
+            catalogItems={catalogItems}
+            allCatalogItemsCount={allCatalogItems.length}
+            catalogCategories={catalogCategories}
+            categoryCountMap={categoryCountMap}
+            activeCat={activeCat}
+            onSelectCat={setSelectedCat}
+            prodSearch={prodSearch}
+            onProdSearchChange={setProdSearch}
+            categoryImageByName={categoryImageByName}
+            qtyByCatalogKey={qtyByCatalogKey}
+            draftItemByCatalogKey={draftItemByCatalogKey}
+            draftKdsCount={draftKdsCount}
+            draftKitchenCount={draftKitchenCount}
+            draftBarCount={draftBarCount}
+            activeItems={activeItems}
+            total={total}
+            onBackToTables={() => setActiveAccountId(null)}
+            onSendKitchen={handleSendKitchen}
+            onRequestBill={handleRequestBill}
+            onOpenTransfer={() => {
+              setTransferTargetTableId('');
+              setTransferModalOpen(true);
+            }}
+            onOpenSplit={() => {
+              setSplitSelection({});
+              setSplitLabel('');
+              setSplitModalOpen(true);
+            }}
+            onCancelEmpty={handleCancelEmpty}
+            onAddCatalogItem={handleAddCatalogItem}
+            onUpdateItemQty={handleUpdateItemQty}
+            onOpenObservation={(it) => {
+              setObsTargetItem(it);
+              setObsInput(it.observaciones || '');
+            }}
+            onMarkItemDelivered={handleMarkItemDelivered}
+          />
+        ) : (
+        <>
         {/* Cabecera de la cuenta */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center gap-3">
@@ -1226,36 +1311,91 @@ export default function RestaurantTablesPage({
             )}
           </div>
         </div>
+        </>
+        )}
 
         {/* Modal Observación */}
         <Modal
           open={Boolean(obsTargetItem)}
           onClose={() => setObsTargetItem(null)}
-          title={`Observación — ${obsTargetItem?.productoNombre || ''}`}
+          title={`Modificador / Nota — ${obsTargetItem?.productoNombre || ''}`}
           maxWidth="max-w-md"
+          theme={isWaiterUi ? 'sage' : 'default'}
         >
           <form onSubmit={handleSaveObservation} className="space-y-4">
+            {isWaiterUi && (
+              <div>
+                <p className="mb-2 text-xs font-bold text-[var(--lg-muted)]">
+                  Modificadores rápidos (un toque)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    'Sin hielo',
+                    'Poco hielo',
+                    'Sin cebolla',
+                    'Sin sal',
+                    'Término medio',
+                    'Bien cocido',
+                    'Salsa aparte',
+                    'Para llevar'
+                  ].map((mod) => {
+                    const already = obsInput.toLowerCase().includes(mod.toLowerCase());
+                    return (
+                      <button
+                        key={mod}
+                        type="button"
+                        onClick={() =>
+                          setObsInput((prev) => {
+                            if (prev.toLowerCase().includes(mod.toLowerCase())) {
+                              return prev
+                                .split(',')
+                                .map((p) => p.trim())
+                                .filter((p) => p && p.toLowerCase() !== mod.toLowerCase())
+                                .join(', ');
+                            }
+                            return prev.trim() ? `${prev.trim()}, ${mod}` : mod;
+                          })
+                        }
+                        className={`min-h-[40px] touch-manipulation rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                          already
+                            ? 'lg-btn-sage'
+                            : 'bg-[var(--lg-cream)] text-[var(--lg-ink)] border border-[var(--lg-border)]'
+                        }`}
+                      >
+                        {mod}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <input
               type="text"
-              autoFocus
+              autoFocus={!isWaiterUi}
               maxLength={180}
               value={obsInput}
               onChange={(e) => setObsInput(e.target.value)}
               placeholder="Ej: Sin cebolla, término medio, salsa aparte..."
-              className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
+              className={`w-full rounded-xl border px-3 py-2.5 text-sm focus:outline-none ${
+                isWaiterUi
+                  ? 'min-h-[48px] border-[var(--lg-border)] bg-[var(--lg-cream)] focus:border-[var(--lg-sage)] focus:bg-white'
+                  : 'border-slate-300 focus:border-violet-500'
+              }`}
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setObsTargetItem(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="min-h-[44px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={busyAction}
-                className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-bold text-white"
+                className={`min-h-[44px] rounded-xl px-5 py-2 text-xs font-bold text-white ${
+                  isWaiterUi ? 'lg-btn-sage' : 'bg-violet-600'
+                }`}
               >
                 Guardar nota
               </button>
@@ -1270,6 +1410,7 @@ export default function RestaurantTablesPage({
           title="Trasladar cuenta a otra mesa"
           subtitle={`Cuenta actual: ${accountDetail.numeroCuenta} en ${accountDetail.mesaNombre}`}
           maxWidth="max-w-md"
+          theme={isWaiterUi ? 'sage' : 'default'}
         >
           <form onSubmit={handleConfirmTransfer} className="space-y-4">
             <select
@@ -1298,7 +1439,9 @@ export default function RestaurantTablesPage({
               <button
                 type="submit"
                 disabled={!transferTargetTableId || busyAction}
-                className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-45"
+                className={`rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-45 ${
+                  isWaiterUi ? 'lg-btn-sage' : 'bg-violet-600'
+                }`}
               >
                 Confirmar traslado
               </button>
@@ -1313,6 +1456,7 @@ export default function RestaurantTablesPage({
           title="Dividir cuenta"
           subtitle="Selecciona qué productos y cantidades pasarán a la nueva subcuenta en esta mesa."
           maxWidth="max-w-lg"
+          theme={isWaiterUi ? 'sage' : 'default'}
         >
           <form onSubmit={handleConfirmSplit} className="space-y-4">
             <div>
@@ -1367,7 +1511,9 @@ export default function RestaurantTablesPage({
               <button
                 type="submit"
                 disabled={busyAction || Object.values(splitSelection).every((v) => !v)}
-                className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-45"
+                className={`rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-45 ${
+                  isWaiterUi ? 'lg-btn-sage' : 'bg-violet-600'
+                }`}
               >
                 Crear subcuenta
               </button>
@@ -1469,27 +1615,68 @@ export default function RestaurantTablesPage({
   // --- Vista Mapa Visual de Mesas ---
   return (
     <div className="space-y-5">
+      {isWaiterUi ? (
+        <WaiterTablesView
+          areas={areas}
+          tables={tables}
+          filteredTables={filteredTables}
+          summary={summary}
+          selectedAreaId={selectedAreaId}
+          onSelectArea={setSelectedAreaId}
+          hasActiveShift={hasActiveShift}
+          config={config}
+          onRefresh={onRefresh}
+          onSelectAccount={(accId) => setActiveAccountId(accId)}
+          onOpenTable={(table, openAccs) => {
+            setOpenTableTarget(table);
+            setOpenGuests(String(Math.min(2, table.capacidad || 2)));
+            setOpenLabel(
+              openAccs.length === 0 ? 'Principal' : `Cuenta ${openAccs.length + 1}`
+            );
+          }}
+          onNotify={onNotify}
+        />
+      ) : (
+      <>
       {/* Barra superior del salón */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-4 p-4 ${
+          isSage ? 'lg-soft-card' : 'rounded-2xl border border-slate-200/80 bg-white shadow-sm'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-5">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Libres</p>
-            <p className="text-xl font-extrabold text-emerald-600">{summary.libres}</p>
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-400'}`}>
+              Libres
+            </p>
+            <p className={`text-xl font-extrabold ${isSage ? 'text-[var(--lg-sage-dark)]' : 'text-emerald-600'}`}>
+              {summary.libres}
+            </p>
           </div>
           <div className="h-8 w-px bg-slate-200" />
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Ocupadas</p>
-            <p className="text-xl font-extrabold text-blue-600">{summary.ocupadas}</p>
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-400'}`}>
+              Ocupadas
+            </p>
+            <p className={`text-xl font-extrabold ${isSage ? 'text-[var(--lg-coral-dark)]' : 'text-blue-600'}`}>
+              {summary.ocupadas}
+            </p>
           </div>
           <div className="h-8 w-px bg-slate-200" />
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Pendientes</p>
-            <p className="text-xl font-extrabold text-amber-600">{summary.pendientes}</p>
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-400'}`}>
+              Pendientes
+            </p>
+            <p className={`text-xl font-extrabold ${isSage ? 'text-[var(--lg-gold-dark)]' : 'text-amber-600'}`}>
+              {summary.pendientes}
+            </p>
           </div>
           <div className="h-8 w-px bg-slate-200" />
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Consumo abierto</p>
-            <p className="text-xl font-extrabold text-violet-700">
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-400'}`}>
+              Consumo abierto
+            </p>
+            <p className={`text-xl font-extrabold ${isSage ? 'text-[var(--lg-petrol)]' : 'text-violet-700'}`}>
               {formatMoney(summary.montoSalon, config)}
             </p>
           </div>
@@ -1512,7 +1699,11 @@ export default function RestaurantTablesPage({
           <button
             type="button"
             onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-700"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white transition ${
+              isSage
+                ? 'min-h-[42px] rounded-[14px] lg-btn-petrol'
+                : 'rounded-xl bg-slate-900 hover:bg-violet-700'
+            }`}
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Actualizar
@@ -1553,10 +1744,18 @@ export default function RestaurantTablesPage({
           <button
             type="button"
             onClick={() => setSelectedAreaId('all')}
-            className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
-              selectedAreaId === 'all'
-                ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-sm'
-                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            className={`px-4 py-2 text-xs font-bold transition ${
+              isSage
+                ? `min-h-[40px] rounded-[14px] ${
+                    selectedAreaId === 'all'
+                      ? 'lg-btn-sage'
+                      : 'border border-[var(--lg-border)] bg-white text-[var(--lg-ink)] hover:bg-[var(--lg-sage-soft)]'
+                  }`
+                : `rounded-full py-1.5 ${
+                    selectedAreaId === 'all'
+                      ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-sm'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`
             }`}
           >
             Todas las áreas ({tables.filter((t) => t.activo).length})
@@ -1568,10 +1767,18 @@ export default function RestaurantTablesPage({
                 key={a.id}
                 type="button"
                 onClick={() => setSelectedAreaId(a.id)}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
-                  selectedAreaId === a.id
-                    ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-sm'
-                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                className={`px-4 py-2 text-xs font-bold transition ${
+                  isSage
+                    ? `min-h-[40px] rounded-[14px] ${
+                        selectedAreaId === a.id
+                          ? 'lg-btn-sage'
+                          : 'border border-[var(--lg-border)] bg-white text-[var(--lg-ink)] hover:bg-[var(--lg-sage-soft)]'
+                      }`
+                    : `rounded-full py-1.5 ${
+                        selectedAreaId === a.id
+                          ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-sm'
+                          : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`
                 }`}
               >
                 {a.nombre}
@@ -1582,12 +1789,16 @@ export default function RestaurantTablesPage({
 
       {/* Cuadrícula de Mesas */}
       {filteredTables.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
-          <UtensilsCrossed className="mx-auto h-10 w-10 text-violet-500" />
-          <h3 className="mt-3 text-base font-bold text-slate-900">
+        <div
+          className={`p-12 text-center ${
+            isSage ? 'lg-soft-card' : 'rounded-2xl border border-dashed border-slate-300 bg-white'
+          }`}
+        >
+          <UtensilsCrossed className={`mx-auto h-10 w-10 ${isSage ? 'text-[var(--lg-sage)]' : 'text-violet-500'}`} />
+          <h3 className={`mt-3 text-base font-bold ${isSage ? 'text-[var(--lg-ink)]' : 'text-slate-900'}`}>
             Aún no hay mesas configuradas
           </h3>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className={`mt-1 text-sm ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-500'}`}>
             {isAdmin
               ? 'Crea tus salones/áreas (Ej: Salón Principal, Terraza, Barra) y añade las mesas para comenzar.'
               : 'Pide al Administrador que configure las áreas y mesas del restaurante.'}
@@ -1607,31 +1818,50 @@ export default function RestaurantTablesPage({
           {filteredTables.map((table) => {
             const st = TABLE_STATUS_STYLE[table.estado] || TABLE_STATUS_STYLE.libre;
             const openAccs = table.openAccounts || [];
+            const sageCardCls =
+              table.estado === 'pendiente'
+                ? 'bg-[var(--lg-gold-soft)] border-2 border-[var(--lg-gold)] ring-2 ring-[var(--lg-gold)]/20'
+                : table.estado === 'ocupada'
+                  ? 'bg-[var(--lg-coral-soft)] border border-[var(--lg-coral)]/50 hover:border-[var(--lg-coral)]'
+                  : 'bg-[var(--lg-sage-soft)] border border-[var(--lg-sage)]/35 hover:border-[var(--lg-sage)]';
+            const sageBadgeCls =
+              table.estado === 'pendiente'
+                ? 'bg-[var(--lg-gold)] text-[var(--lg-ink)]'
+                : table.estado === 'ocupada'
+                  ? 'bg-[var(--lg-coral)] text-white'
+                  : 'bg-white text-[var(--lg-petrol)] border border-[var(--lg-sage)]/35';
+
             return (
               <div
                 key={table.id}
-                className={`flex flex-col justify-between rounded-2xl border-2 p-4 shadow-sm transition ${st.card}`}
+                className={`flex flex-col justify-between p-4 transition ${
+                  isSage
+                    ? `rounded-[20px] shadow-sm lg-soft-interactive ${sageCardCls}`
+                    : `rounded-2xl border-2 shadow-sm ${st.card}`
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <p className={`text-[11px] font-semibold uppercase tracking-wider ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-500'}`}>
                         {table.areaNombre}
                       </p>
-                      <h3 className="text-lg font-extrabold text-slate-900">{table.nombre}</h3>
+                      <h3 className={`text-lg font-extrabold ${isSage ? 'text-[var(--lg-ink)]' : 'text-slate-900'}`}>
+                        {table.nombre}
+                      </h3>
                     </div>
-                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${st.badge}`}>
+                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${isSage ? sageBadgeCls : st.badge}`}>
                       {st.label}
                     </span>
                   </div>
 
-                  <div className="mt-2 flex items-center gap-3 text-xs text-slate-600">
+                  <div className={`mt-2 flex items-center gap-3 text-xs ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-600'}`}>
                     <span className="inline-flex items-center gap-1">
                       <Users className="h-3.5 w-3.5" />
                       {table.capacidad} pers.
                     </span>
                     {openAccs.length > 0 && (
-                      <span className="font-extrabold text-violet-700">
+                      <span className={`font-extrabold ${isSage ? 'text-[var(--lg-petrol)]' : 'text-violet-700'}`}>
                         {formatMoney(table.totalAcumulado, config)}
                       </span>
                     )}
@@ -1644,28 +1874,44 @@ export default function RestaurantTablesPage({
                           key={acc.id}
                           type="button"
                           onClick={() => setActiveAccountId(acc.id)}
-                          className="flex w-full items-center justify-between rounded-xl border border-slate-200/80 bg-white px-3 py-2 text-left text-xs shadow-xs transition hover:border-violet-400"
+                          className={`flex w-full items-center justify-between border bg-white px-3 py-2 text-left text-xs shadow-xs transition ${
+                            isSage
+                              ? 'rounded-[14px] border-[var(--lg-border)] hover:border-[var(--lg-sage)]'
+                              : 'rounded-xl border-slate-200/80 hover:border-violet-400'
+                          }`}
                         >
                           <div className="min-w-0">
-                            <p className="truncate font-bold text-slate-900">
+                            <p className={`truncate font-bold ${isSage ? 'text-[var(--lg-ink)]' : 'text-slate-900'}`}>
                               {acc.numeroCuenta} · {acc.etiqueta}
                             </p>
-                            <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                            <p className={`flex items-center gap-1.5 text-[11px] ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-500'}`}>
                               <Clock className="h-3 w-3" />
                               {acc.activeItemsCount} ítems
                               {acc.estado === 'pendiente_cobro' && (
-                                <span className="rounded bg-amber-100 px-1.5 font-bold text-amber-800">
+                                <span
+                                  className={`rounded px-1.5 font-bold ${
+                                    isSage
+                                      ? 'bg-[var(--lg-gold-soft)] text-[var(--lg-gold-dark)]'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
                                   Solicita cobro
                                 </span>
                               )}
                               {acc.kitchenSummary?.listo > 0 && (
-                                <span className="rounded bg-emerald-100 px-1.5 font-bold text-emerald-700">
+                                <span
+                                  className={`rounded px-1.5 font-bold ${
+                                    isSage
+                                      ? 'bg-[var(--lg-sage-soft)] text-[var(--lg-sage-dark)]'
+                                      : 'bg-emerald-100 text-emerald-700'
+                                  }`}
+                                >
                                   {acc.kitchenSummary.listo} listo
                                 </span>
                               )}
                             </p>
                           </div>
-                          <span className="font-extrabold text-slate-900">
+                          <span className={`font-extrabold ${isSage ? 'text-[var(--lg-petrol)]' : 'text-slate-900'}`}>
                             {formatMoney(acc.total, config)}
                           </span>
                         </button>
@@ -1723,6 +1969,8 @@ export default function RestaurantTablesPage({
           })}
         </div>
       )}
+      </>
+      )}
 
       {/* Ventana auxiliar informativa para Admin (solo lectura) y Cajera (solo lectura + Cobrar al recibir solicitud) */}
       {isInfoModalView && (() => {
@@ -1752,6 +2000,7 @@ export default function RestaurantTablesPage({
           <Modal
             open={Boolean(activeAccountId)}
             onClose={closeInfoModal}
+            theme={isSage ? 'sage' : 'default'}
             title={
               accountDetail
                 ? `${accountDetail.mesaNombre} · ${accountDetail.numeroCuenta} (${accountDetail.etiqueta})`
@@ -1889,12 +2138,20 @@ export default function RestaurantTablesPage({
                   </div>
                 )}
 
-                <div className="flex items-center justify-between rounded-xl bg-violet-50 px-4 py-3">
-                  <span className="text-xs font-bold uppercase tracking-wider text-violet-700">
+                <div
+                  className={`flex items-center justify-between rounded-xl px-4 py-3 ${
+                    isSage ? 'bg-[var(--lg-sage-soft)]' : 'bg-violet-50'
+                  }`}
+                >
+                  <span
+                    className={`text-xs font-bold uppercase tracking-wider ${
+                      isSage ? 'text-[var(--lg-petrol)]' : 'text-violet-700'
+                    }`}
+                  >
                     Total de la cuenta ({cashierItems.length}{' '}
                     {cashierItems.length === 1 ? 'ítem' : 'ítems'})
                   </span>
-                  <span className="text-xl font-extrabold text-violet-900">
+                  <span className={`text-xl font-extrabold ${isSage ? 'text-[var(--lg-ink)]' : 'text-violet-900'}`}>
                     {formatMoney(cashierTotal, config)}
                   </span>
                 </div>
@@ -1903,10 +2160,12 @@ export default function RestaurantTablesPage({
                   <button
                     type="button"
                     onClick={closeInfoModal}
-                    className={`rounded-xl px-4 py-2 text-xs font-semibold ${
+                    className={`min-h-[42px] rounded-[14px] px-4 py-2 text-xs font-semibold ${
                       isCashier && hasBillRequest
                         ? 'border border-slate-200 text-slate-700 hover:bg-slate-50'
-                        : 'bg-slate-900 text-white hover:bg-violet-700'
+                        : isSage
+                          ? 'lg-btn-petrol'
+                          : 'bg-slate-900 text-white hover:bg-violet-700'
                     }`}
                   >
                     Cerrar
@@ -1916,7 +2175,11 @@ export default function RestaurantTablesPage({
                       type="button"
                       disabled={busyAction}
                       onClick={handleReopenAccount}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                      className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-[14px] border px-3.5 py-2 text-xs font-bold disabled:opacity-50 ${
+                        isSage
+                          ? 'border-[var(--lg-gold)] bg-[var(--lg-gold-soft)] text-[var(--lg-gold-dark)] hover:opacity-90'
+                          : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                      }`}
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       Reabrir mesa
@@ -1931,7 +2194,9 @@ export default function RestaurantTablesPage({
                         setCheckoutNotes('');
                         setCheckoutModalOpen(true);
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95"
+                      className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-[14px] px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 ${
+                        isSage ? 'lg-btn-sage' : 'bg-gradient-to-r from-emerald-600 to-teal-600'
+                      }`}
                     >
                       <Receipt className="h-4 w-4" />
                       Cobrar ({formatMoney(cashierTotal, config)})
@@ -1941,9 +2206,15 @@ export default function RestaurantTablesPage({
               </div>
             ) : (
               <form onSubmit={handleConfirmCheckout} className="space-y-4">
-                <div className="rounded-xl bg-violet-50 p-3.5 text-center">
-                  <p className="text-xs font-semibold text-violet-700">Total a cobrar</p>
-                  <p className="text-2xl font-extrabold text-violet-900">
+                <div
+                  className={`rounded-xl p-3.5 text-center ${
+                    isSage ? 'bg-[var(--lg-sage-soft)]' : 'bg-violet-50'
+                  }`}
+                >
+                  <p className={`text-xs font-semibold ${isSage ? 'text-[var(--lg-petrol)]' : 'text-violet-700'}`}>
+                    Total a cobrar
+                  </p>
+                  <p className={`text-2xl font-extrabold ${isSage ? 'text-[var(--lg-ink)]' : 'text-violet-900'}`}>
                     {formatMoney(cashierTotal, config)}
                   </p>
                 </div>
@@ -1963,9 +2234,11 @@ export default function RestaurantTablesPage({
                         key={m.id}
                         type="button"
                         onClick={() => setPayMethod(m.id)}
-                        className={`rounded-xl border py-2 text-xs font-bold transition ${
+                        className={`min-h-[42px] rounded-[14px] border py-2 text-xs font-bold transition ${
                           payMethod === m.id
-                            ? 'border-violet-600 bg-violet-50 text-violet-700'
+                            ? isSage
+                              ? 'border-[var(--lg-petrol)] bg-[var(--lg-petrol)] text-white'
+                              : 'border-violet-600 bg-violet-50 text-violet-700'
                             : 'border-slate-200 bg-white text-slate-600'
                         }`}
                       >
@@ -1993,7 +2266,7 @@ export default function RestaurantTablesPage({
                     </div>
                     <div className="flex justify-between text-xs">
                       <span className="text-slate-500">Cambio a devolver:</span>
-                      <strong className="text-emerald-700">
+                      <strong className={isSage ? 'text-[var(--lg-petrol)]' : 'text-emerald-700'}>
                         {formatMoney(
                           Math.max(0, roundCurrency((cashierParsedReceived || 0) - cashierTotal)),
                           config
@@ -2021,14 +2294,16 @@ export default function RestaurantTablesPage({
                   <button
                     type="button"
                     onClick={() => setCheckoutModalOpen(false)}
-                    className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                    className="min-h-[42px] rounded-[14px] border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
                   >
                     Volver al detalle
                   </button>
                   <button
                     type="submit"
                     disabled={!cashierCashOk || busyAction}
-                    className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-45"
+                    className={`min-h-[42px] rounded-[14px] px-5 py-2 text-xs font-bold text-white disabled:opacity-45 ${
+                      isSage ? 'lg-btn-sage' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
                   >
                     {busyAction ? 'Cobrando...' : 'Confirmar cobro y cerrar'}
                   </button>
@@ -2046,10 +2321,29 @@ export default function RestaurantTablesPage({
         title={`Abrir cuenta — ${openTableTarget?.nombre || ''}`}
         subtitle={openTableTarget?.areaNombre || ''}
         maxWidth="max-w-sm"
+        theme={isWaiterUi ? 'sage' : 'default'}
       >
         <form onSubmit={handleConfirmOpenTable} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700">Comensales</label>
+            {isWaiterUi && (
+              <div className="mt-1.5 grid grid-cols-4 gap-2">
+                {['1', '2', '3', '4', '5', '6', '8', '10'].map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => setOpenGuests(num)}
+                    className={`min-h-[46px] touch-manipulation rounded-xl text-sm font-extrabold transition ${
+                      openGuests === num
+                        ? 'lg-btn-petrol'
+                        : 'border border-[var(--lg-border)] bg-[var(--lg-cream)] text-[var(--lg-ink)]'
+                    }`}
+                  >
+                    {num}
+                  </button>
+                ))}
+              </div>
+            )}
             <input
               type="number"
               min="1"
@@ -2057,31 +2351,51 @@ export default function RestaurantTablesPage({
               required
               value={openGuests}
               onChange={(e) => setOpenGuests(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
+              className="mt-2 min-h-[46px] w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
             />
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700">Etiqueta de cuenta</label>
+            {isWaiterUi && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {['Principal', 'Terraza', 'Barra', 'Grupo'].map((lbl) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    onClick={() => setOpenLabel(lbl)}
+                    className={`min-h-[38px] touch-manipulation rounded-xl px-3 py-1 text-xs font-bold ${
+                      openLabel === lbl
+                        ? 'lg-btn-sage'
+                        : 'border border-[var(--lg-border)] bg-[var(--lg-cream)] text-[var(--lg-ink)]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
             <input
               type="text"
               maxLength={60}
               value={openLabel}
               onChange={(e) => setOpenLabel(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              className="mt-2 min-h-[46px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
             />
           </div>
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setOpenTableTarget(null)}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="min-h-[46px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={busyAction}
-              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+              className={`min-h-[46px] rounded-xl px-5 py-2 text-xs font-bold text-white ${
+                isWaiterUi ? 'lg-btn-sage' : 'bg-emerald-600 hover:bg-emerald-700'
+              }`}
             >
               Abrir mesa
             </button>

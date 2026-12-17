@@ -74,6 +74,7 @@ export default function ElaborationInventoryPage({
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [formError, setFormError] = useState('');
   const [savingForm, setSavingForm] = useState(false);
 
   // Modal movimiento stock
@@ -113,11 +114,13 @@ export default function ElaborationInventoryPage({
   const openNewForm = () => {
     setEditingId(null);
     setForm(EMPTY_FORM);
+    setFormError('');
     setFormOpen(true);
   };
 
   const openEditForm = (item) => {
     setEditingId(item.id);
+    setFormError('');
     setForm({
       codigo: item.codigo || '',
       nombre: item.nombre || '',
@@ -134,11 +137,28 @@ export default function ElaborationInventoryPage({
   const handleSubmitForm = async (e) => {
     e.preventDefault();
     if (savingForm) return;
+    const trimmedName = form.nombre.trim();
+    if (!trimmedName) {
+      setFormError('El nombre del insumo es obligatorio.');
+      return;
+    }
+    const duplicateName = ingredients.find(
+      (item) =>
+        item.id !== editingId &&
+        String(item.nombre || '').trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (duplicateName) {
+      setFormError(
+        `Ya existe un insumo llamado "${duplicateName.nombre}". No se puede repetir el mismo nombre.`
+      );
+      return;
+    }
+    setFormError('');
     setSavingForm(true);
     try {
       const payload = {
         codigo: form.codigo.trim(),
-        nombre: form.nombre.trim(),
+        nombre: trimmedName,
         categoria: form.categoria.trim(),
         unidadMedida: normalizeUnitValue(form.unidadMedida),
         precioCosto: Number(form.precioCosto) || 0,
@@ -151,6 +171,7 @@ export default function ElaborationInventoryPage({
         setFormOpen(false);
         setEditingId(null);
         setForm(EMPTY_FORM);
+        setFormError('');
       }
     } finally {
       setSavingForm(false);
@@ -499,7 +520,10 @@ export default function ElaborationInventoryPage({
                 required
                 autoFocus
                 value={form.nombre}
-                onChange={(e) => setForm({ ...form, nombre: e.target.value })}
+                onChange={(e) => {
+                  setForm({ ...form, nombre: e.target.value });
+                  if (formError) setFormError('');
+                }}
                 placeholder="Ej: Harina de trigo, Queso mozzarella, Pollo..."
                 className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
               />
@@ -591,6 +615,12 @@ export default function ElaborationInventoryPage({
               />
             </div>
           </div>
+
+          {formError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+              {formError}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-1">
             <button

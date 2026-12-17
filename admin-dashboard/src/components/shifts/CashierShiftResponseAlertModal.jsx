@@ -6,10 +6,12 @@ export default function CashierShiftResponseAlertModal({
   alerts = [],
   config,
   onDismiss,
-  onOpenTpv
+  onOpenTpv,
+  theme = 'default'
 }) {
   if (!Array.isArray(alerts) || alerts.length === 0) return null;
 
+  const isSage = theme === 'sage';
   const current = alerts[0];
   const isApprovedStart = current.type === 'start_approved';
   const isRejectedStart = current.type === 'start_rejected';
@@ -33,18 +35,29 @@ export default function CashierShiftResponseAlertModal({
       title={title}
       subtitle="Respuesta del Administrador a tu solicitud de turno"
       maxWidth="max-w-md"
+      theme={theme}
     >
       <div className="space-y-4">
         <div
           className={`flex items-start gap-3 rounded-2xl border p-3.5 ${
-            isPositive
-              ? 'border-emerald-200 bg-emerald-50'
-              : 'border-rose-200 bg-rose-50'
+            isSage
+              ? isPositive
+                ? 'border-[var(--lg-sage)]/35 bg-[var(--lg-sage-soft)]'
+                : 'border-[var(--lg-coral)]/50 bg-[var(--lg-coral-soft)]'
+              : isPositive
+                ? 'border-emerald-200 bg-emerald-50'
+                : 'border-rose-200 bg-rose-50'
           }`}
         >
           <div
             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-sm animate-bounce ${
-              isPositive ? 'bg-emerald-600' : 'bg-rose-600'
+              isSage
+                ? isPositive
+                  ? 'bg-[var(--lg-sage)]'
+                  : 'bg-[var(--lg-coral)]'
+                : isPositive
+                  ? 'bg-emerald-600'
+                  : 'bg-rose-600'
             }`}
           >
             {isApprovedStart ? (
@@ -115,7 +128,11 @@ export default function CashierShiftResponseAlertModal({
           <button
             type="button"
             onClick={onDismiss}
-            className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className={`min-h-[42px] rounded-[14px] border px-4 py-2 text-xs font-semibold ${
+              isSage
+                ? 'border-[var(--lg-border)] bg-[var(--lg-cream)] text-[var(--lg-ink)] hover:bg-[var(--lg-petrol-soft)]'
+                : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
           >
             Entendido
           </button>
@@ -124,7 +141,9 @@ export default function CashierShiftResponseAlertModal({
               type="button"
               autoFocus
               onClick={onOpenTpv}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95"
+              className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-[14px] px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 ${
+                isSage ? 'lg-btn-sage' : 'bg-gradient-to-r from-violet-600 to-blue-600'
+              }`}
             >
               Ir a Caja (TPV)
               <ArrowRight className="h-3.5 w-3.5" />

@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Save, Wifi, HardDrive } from 'lucide-react';
+import { Save, Wifi, HardDrive, Upload, Trash2, Store, Timer, CheckCircle2 } from 'lucide-react';
+import { formatMoney, roundCurrency } from '../utils/format';
 
-export default function SettingsPage({ config, networkUrls, paths, onSaveConfig }) {
+export default function SettingsPage({ config, networkUrls, paths, onSaveConfig, onUploadImage }) {
   const [form, setForm] = useState({
     businessName: config?.businessName || 'La Guajira',
     subtitle: config?.subtitle || '',
+    businessLogo: config?.businessLogo || '',
     taxId: config?.taxId || '',
     phone: config?.phone || '',
     address: config?.address || '',
@@ -12,14 +14,18 @@ export default function SettingsPage({ config, networkUrls, paths, onSaveConfig 
     currencyPosition: config?.currencyPosition || 'after',
     ticketFormat: config?.ticketFormat || 'ticket80',
     ticketFooter: config?.ticketFooter || '',
-    allowNegativeStock: Boolean(config?.allowNegativeStock)
+    allowNegativeStock: Boolean(config?.allowNegativeStock),
+    billiardHourlyRate: config?.billiardHourlyRate ?? 0
   });
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!config) return;
     setForm({
       businessName: config.businessName || 'La Guajira',
       subtitle: config.subtitle || '',
+      businessLogo: config.businessLogo || '',
       taxId: config.taxId || '',
       phone: config.phone || '',
       address: config.address || '',
@@ -27,13 +33,50 @@ export default function SettingsPage({ config, networkUrls, paths, onSaveConfig 
       currencyPosition: config.currencyPosition || 'after',
       ticketFormat: config.ticketFormat || 'ticket80',
       ticketFooter: config.ticketFooter || '',
-      allowNegativeStock: Boolean(config.allowNegativeStock)
+      allowNegativeStock: Boolean(config.allowNegativeStock),
+      billiardHourlyRate: config.billiardHourlyRate ?? 0
     });
   }, [config]);
 
-  const handleSubmit = (e) => {
+  const savedBilliardRate = roundCurrency(Number(config?.billiardHourlyRate || 0));
+  const draftBilliardRate = (() => {
+    const n = Number(form.billiardHourlyRate);
+    return Number.isFinite(n) && n >= 0 ? roundCurrency(n) : 0;
+  })();
+  const billiardRateDirty = draftBilliardRate !== savedBilliardRate;
+
+  const handleLogoFileChange = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadImage) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      setUploadingLogo(true);
+      try {
+        const url = await onUploadImage(file.name, reader.result);
+        setForm((prev) => ({ ...prev, businessLogo: url }));
+      } finally {
+        setUploadingLogo(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    onSaveConfig(form);
+    if (saving) return;
+    setSaving(true);
+    try {
+      const numericRate = Number(form.billiardHourlyRate);
+      await onSaveConfig({
+        ...form,
+        billiardHourlyRate:
+          Number.isFinite(numericRate) && numericRate >= 0 ? Math.round(numericRate * 100) / 100 : 0
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -45,6 +88,55 @@ export default function SettingsPage({ config, networkUrls, paths, onSaveConfig 
         <div>
           <h2 className="text-base font-bold text-slate-900">Datos del negocio y formato de ticket</h2>
           <p className="text-xs text-slate-500">Esta información aparece en los tickets PDF generados</p>
+        </div>
+
+        {/* Logo del local */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1">
+                {form.businessLogo ? (
+                  <img
+                    src={form.businessLogo}
+                    alt="Logo del local"
+                    className="h-full w-full object-contain"
+                  />
+                ) : (
+                  <Store className="h-6 w-6 text-slate-400" />
+                )}
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-900">Logo del local</p>
+                <p className="text-[11px] text-slate-500">
+                  Se muestra en la parte superior del módulo de Mesera. Recuerda guardar cambios.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">
+                <Upload className="h-3.5 w-3.5 text-violet-600" />
+                {uploadingLogo ? 'Subiendo...' : 'Subir logo'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={handleLogoFileChange}
+                  disabled={uploadingLogo}
+                  className="hidden"
+                />
+              </label>
+              {form.businessLogo && (
+                <button
+                  type="button"
+                  onClick={() => setForm((prev) => ({ ...prev, businessLogo: '' }))}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Quitar
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -137,6 +229,50 @@ export default function SettingsPage({ config, networkUrls, paths, onSaveConfig 
           </div>
         </div>
 
+        <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="settings-billiard-hourly-rate"
+              className="flex items-center gap-1.5 text-xs font-bold text-slate-800"
+            >
+              <Timer className="h-4 w-4 text-emerald-600" />
+              Precio por hora — Mesa de billar ({form.currencySymbol || 'CUP'})
+            </label>
+            {savedBilliardRate > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                <CheckCircle2 className="h-3 w-3" />
+                Guardado: {formatMoney(savedBilliardRate, { ...config, currencySymbol: form.currencySymbol || config?.currencySymbol })} / hora
+              </span>
+            ) : (
+              <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                Sin tarifa fija (manual)
+              </span>
+            )}
+          </div>
+
+          <input
+            id="settings-billiard-hourly-rate"
+            type="number"
+            min="0"
+            step="any"
+            value={form.billiardHourlyRate}
+            onChange={(e) => setForm({ ...form, billiardHourlyRate: e.target.value })}
+            placeholder="0.00"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-emerald-500 focus:outline-none"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <p className="text-slate-600">
+              La cajera verá esta tarifa y se calculará automáticamente el importe según las horas seleccionadas. Déjalo en 0 para ingreso manual.
+            </p>
+            {billiardRateDirty && (
+              <span className="font-semibold text-amber-700">
+                Cambio sin guardar ({formatMoney(draftBilliardRate, { ...config, currencySymbol: form.currencySymbol || config?.currencySymbol })} / hora)
+              </span>
+            )}
+          </div>
+        </div>
+
         <div>
           <label className="block text-xs font-semibold text-slate-700">Mensaje pie de ticket</label>
           <input
@@ -161,10 +297,11 @@ export default function SettingsPage({ config, networkUrls, paths, onSaveConfig 
         <div className="flex justify-end pt-2">
           <button
             type="submit"
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-md shadow-violet-600/20"
+            disabled={saving}
+            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-md shadow-violet-600/20 disabled:opacity-60"
           >
             <Save className="h-4 w-4" />
-            Guardar configuración
+            {saving ? 'Guardando...' : 'Guardar configuración'}
           </button>
         </div>
       </form>

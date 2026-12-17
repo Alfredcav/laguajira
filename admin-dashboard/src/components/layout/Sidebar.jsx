@@ -75,7 +75,8 @@ export default function Sidebar({
   currentUser,
   config,
   hasActiveCashierShift = false,
-  onAddBilliardToCart
+  onAddBilliardToCart,
+  onCompleteBilliardSale
 }) {
   const rol = currentUser?.rol || 'Cajera';
   const navItems = ALL_NAV_ITEMS.filter((item) => item.roles.includes(rol)).map((item) => ({
@@ -321,11 +322,12 @@ export default function Sidebar({
           })}
         </nav>
 
-        {rol === 'Cajera' && hasActiveCashierShift && onAddBilliardToCart && (
+        {rol === 'Cajera' && hasActiveCashierShift && (onCompleteBilliardSale || onAddBilliardToCart) && (
           <div className="px-3 pb-3">
             <BilliardRentalPanel
               variant="sidebar"
               config={config}
+              onCompleteSale={onCompleteBilliardSale}
               onAddToCart={onAddBilliardToCart}
               onActionComplete={onCloseMobile}
             />

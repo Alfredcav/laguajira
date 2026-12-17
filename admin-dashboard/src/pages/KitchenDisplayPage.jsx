@@ -74,9 +74,12 @@ export default function KitchenDisplayPage({
   orders = [],
   currentUser,
   onRefresh,
-  onNotify
+  onNotify,
+  onSelectStation = null,
+  theme = 'default'
 }) {
   const isBar = station === 'bar';
+  const isSage = theme === 'sage';
   const canUpdate =
     currentUser?.rol === 'Administrador' ||
     (isBar ? currentUser?.rol === 'Bartender' : currentUser?.rol === 'Cocinero');
@@ -180,13 +183,23 @@ export default function KitchenDisplayPage({
   return (
     <div className="space-y-5">
       {/* Barra superior KDS */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-[#0B1221] p-4 text-white shadow-md">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 p-4 ${
+          isSage
+            ? 'lg-soft-card text-[var(--lg-ink)]'
+            : 'rounded-2xl border border-slate-200/80 bg-[#0B1221] text-white shadow-md'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-3">
           <div
-            className={`flex h-10 w-10 items-center justify-center rounded-xl text-white ${
-              isBar
-                ? 'bg-gradient-to-br from-violet-500 to-fuchsia-600'
-                : 'bg-gradient-to-br from-amber-500 to-orange-600'
+            className={`flex h-12 w-12 items-center justify-center rounded-2xl text-white ${
+              isSage
+                ? isBar
+                  ? 'bg-[var(--lg-petrol)]'
+                  : 'bg-[var(--lg-sage)]'
+                : isBar
+                  ? 'bg-gradient-to-br from-violet-500 to-fuchsia-600'
+                  : 'bg-gradient-to-br from-amber-500 to-orange-600'
             }`}
           >
             {isBar ? <Wine className="h-6 w-6" /> : <ChefHat className="h-6 w-6" />}
@@ -195,15 +208,38 @@ export default function KitchenDisplayPage({
             <h2 className="text-base font-extrabold tracking-tight">
               {isBar ? 'Pantalla de Bar (KDS)' : 'Pantalla de Cocina (KDS)'}
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className={`text-xs ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-400'}`}>
               {isBar
-                ? 'Zona del Bar · Encargado: Bartender · Toca cada comanda o bebida para avanzar estado'
-                : 'Sincronización en vivo · Toca cada comanda o plato para avanzar estado'}
+                ? 'Zona del Bar · Estado en vivo de bebidas y coctelería'
+                : 'Sincronización en vivo · Estado de platos en cocina'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isSage && onSelectStation && (
+            <div className="inline-flex rounded-[16px] border border-[var(--lg-border)] bg-[var(--lg-cream)] p-1">
+              <button
+                type="button"
+                onClick={() => onSelectStation('cocina')}
+                className={`min-h-[42px] touch-manipulation rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition ${
+                  !isBar ? 'lg-btn-sage' : 'text-[var(--lg-muted)] hover:text-[var(--lg-ink)]'
+                }`}
+              >
+                Cocina
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectStation('bar')}
+                className={`min-h-[42px] touch-manipulation rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition ${
+                  isBar ? 'lg-btn-petrol' : 'text-[var(--lg-muted)] hover:text-[var(--lg-ink)]'
+                }`}
+              >
+                Bar
+              </button>
+            </div>
+          )}
+
           {[
             { id: 'active', label: `Activas (${counts.pendiente + counts.en_preparacion + counts.listo})` },
             { id: 'pendiente', label: `Pendientes (${counts.pendiente})` },
@@ -215,10 +251,14 @@ export default function KitchenDisplayPage({
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                filter === tab.id
-                  ? 'bg-violet-600 text-white shadow-sm'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              className={`min-h-[44px] touch-manipulation rounded-[14px] px-3.5 py-1.5 text-xs font-bold transition ${
+                isSage
+                  ? filter === tab.id
+                    ? 'lg-btn-petrol'
+                    : 'bg-[var(--lg-cream)] text-[var(--lg-muted)] hover:text-[var(--lg-ink)]'
+                  : filter === tab.id
+                    ? 'bg-violet-600 text-white shadow-sm'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
               }`}
             >
               {tab.label}
@@ -228,7 +268,11 @@ export default function KitchenDisplayPage({
           <button
             type="button"
             onClick={onRefresh}
-            className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+            className={`inline-flex min-h-[44px] touch-manipulation items-center gap-1 rounded-[14px] px-3.5 py-1.5 text-xs font-semibold ${
+              isSage
+                ? 'border border-[var(--lg-border)] bg-[var(--lg-cream)] text-[var(--lg-petrol)]'
+                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
@@ -236,7 +280,11 @@ export default function KitchenDisplayPage({
             type="button"
             onClick={handleFullscreen}
             title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
-            className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+            className={`inline-flex min-h-[44px] touch-manipulation items-center gap-1 rounded-[14px] px-3.5 py-1.5 text-xs font-semibold ${
+              isSage
+                ? 'border border-[var(--lg-border)] bg-[var(--lg-cream)] text-[var(--lg-petrol)]'
+                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
           >
             {isFullscreen ? (
               <Minimize2 className="h-3.5 w-3.5" />
@@ -249,12 +297,18 @@ export default function KitchenDisplayPage({
 
       {/* Cuadrícula de Comandas */}
       {filteredOrders.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-16 text-center">
-          <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
-          <h3 className="mt-3 text-base font-bold text-slate-900">
+        <div
+          className={`py-16 text-center ${
+            isSage
+              ? 'lg-soft-card'
+              : 'rounded-2xl border border-dashed border-slate-300 bg-white'
+          }`}
+        >
+          <CheckCircle2 className={`mx-auto h-12 w-12 ${isSage ? 'text-[var(--lg-sage)]' : 'text-emerald-500'}`} />
+          <h3 className={`mt-3 text-base font-bold ${isSage ? 'text-[var(--lg-ink)]' : 'text-slate-900'}`}>
             {isBar ? 'No hay comandas de Bar en esta vista' : 'No hay comandas en esta vista'}
           </h3>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className={`mt-1 text-sm ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-500'}`}>
             {isBar
               ? 'Las comandas enviadas al Bar desde las mesas aparecerán aquí automáticamente.'
               : 'Las nuevas comandas enviadas desde las mesas aparecerán aquí automáticamente.'}
@@ -269,16 +323,30 @@ export default function KitchenDisplayPage({
               Math.floor((nowMs - new Date(ord.enviadoEn).getTime()) / 1000)
             );
             const isDelayed = ord.estado !== 'entregado' && ord.estado !== 'listo' && elapsedSec >= 900;
+            const sageHeader =
+              ord.estado === 'listo'
+                ? 'bg-[var(--lg-sage)] text-white'
+                : ord.estado === 'en_preparacion'
+                  ? 'bg-[var(--lg-petrol)] text-white'
+                  : ord.estado === 'entregado'
+                    ? 'bg-[var(--lg-muted)] text-white'
+                    : 'bg-[var(--lg-gold)] text-[var(--lg-ink)]';
 
             return (
               <div
                 key={ord.id}
-                className={`flex flex-col overflow-hidden rounded-2xl border-2 bg-white shadow-sm ${
-                  isDelayed ? 'border-rose-500 ring-2 ring-rose-500/20' : meta.borderClass
+                className={`flex flex-col overflow-hidden ${
+                  isSage
+                    ? `lg-soft-card ${
+                        isDelayed ? 'border-[var(--lg-coral)] ring-2 ring-[var(--lg-coral)]/30' : ''
+                      }`
+                    : `rounded-2xl border-2 bg-white shadow-sm ${
+                        isDelayed ? 'border-rose-500 ring-2 ring-rose-500/20' : meta.borderClass
+                      }`
                 }`}
               >
                 {/* Cabecera Comanda */}
-                <div className={`px-4 py-3 ${meta.headerClass}`}>
+                <div className={`px-4 py-3 ${isSage ? sageHeader : meta.headerClass}`}>
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <p className="text-lg font-extrabold leading-tight">
@@ -302,7 +370,7 @@ export default function KitchenDisplayPage({
                 </div>
 
                 {/* Lista de productos */}
-                <div className="flex-1 divide-y divide-slate-100 p-4">
+                <div className={`flex-1 p-4 ${isSage ? 'divide-y divide-[var(--lg-border)]' : 'divide-y divide-slate-100'}`}>
                   {(ord.items || []).map((it) => {
                     const itemDone = it.estado === 'listo' || it.estado === 'entregado';
                     return (
@@ -312,32 +380,56 @@ export default function KitchenDisplayPage({
                         disabled={!canUpdate || busyId === it.id}
                         onClick={() => handleItemToggle(it)}
                         className={`flex w-full items-start justify-between gap-2 py-2.5 text-left transition ${
-                          canUpdate ? 'hover:bg-slate-50 rounded-lg px-1.5 -mx-1.5' : ''
+                          canUpdate
+                            ? isSage
+                              ? 'rounded-xl px-2 -mx-2 hover:bg-[var(--lg-cream)]'
+                              : 'hover:bg-slate-50 rounded-lg px-1.5 -mx-1.5'
+                            : ''
                         }`}
                       >
                         <div className="min-w-0">
                           <p
                             className={`text-base font-extrabold ${
-                              itemDone ? 'line-through text-slate-400' : 'text-slate-900'
+                              itemDone
+                                ? isSage
+                                  ? 'line-through text-[var(--lg-muted)]'
+                                  : 'line-through text-slate-400'
+                                : isSage
+                                  ? 'text-[var(--lg-ink)]'
+                                  : 'text-slate-900'
                             }`}
                           >
                             {it.cantidad}× {it.productoNombre}
                           </p>
                           {it.observaciones && (
-                            <p className="mt-1 inline-block rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-900">
+                            <p
+                              className={`mt-1 inline-block rounded-lg px-2 py-0.5 text-xs font-bold ${
+                                isSage
+                                  ? 'border border-[var(--lg-gold)]/70 bg-[var(--lg-gold-soft)] text-[var(--lg-gold-dark)]'
+                                  : 'border border-amber-300 bg-amber-50 text-amber-900'
+                              }`}
+                            >
                               OBS: {it.observaciones}
                             </p>
                           )}
                         </div>
                         <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            it.estado === 'listo'
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : it.estado === 'en_preparacion'
-                                ? 'bg-blue-100 text-blue-700'
-                                : it.estado === 'entregado'
-                                  ? 'bg-slate-100 text-slate-600'
-                                  : 'bg-amber-100 text-amber-800'
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            isSage
+                              ? it.estado === 'listo'
+                                ? 'bg-[var(--lg-sage-soft)] text-[var(--lg-sage-dark)]'
+                                : it.estado === 'en_preparacion'
+                                  ? 'bg-[var(--lg-petrol-soft)] text-[var(--lg-petrol)]'
+                                  : it.estado === 'entregado'
+                                    ? 'bg-[var(--lg-cream)] text-[var(--lg-muted)]'
+                                    : 'bg-[var(--lg-gold-soft)] text-[var(--lg-gold-dark)]'
+                              : it.estado === 'listo'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : it.estado === 'en_preparacion'
+                                  ? 'bg-blue-100 text-blue-700'
+                                  : it.estado === 'entregado'
+                                    ? 'bg-slate-100 text-slate-600'
+                                    : 'bg-amber-100 text-amber-800'
                           }`}
                         >
                           {STATUS_META[it.estado]?.label || it.estado}
@@ -347,7 +439,7 @@ export default function KitchenDisplayPage({
                   })}
 
                   {ord.notas && (
-                    <p className="pt-2 text-xs font-semibold text-slate-600">
+                    <p className={`pt-2 text-xs font-semibold ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-600'}`}>
                       Nota comanda: {ord.notas}
                     </p>
                   )}
@@ -355,14 +447,24 @@ export default function KitchenDisplayPage({
 
                 {/* Acciones táctiles */}
                 {canUpdate && (
-                  <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50 px-4 py-3">
+                  <div
+                    className={`flex items-center gap-2 border-t px-4 py-3 ${
+                      isSage
+                        ? 'border-[var(--lg-border)] bg-[var(--lg-cream)]/60'
+                        : 'border-slate-100 bg-slate-50'
+                    }`}
+                  >
                     {meta.prevStatus && (
                       <button
                         type="button"
                         disabled={busyId === ord.id}
                         onClick={() => handleOrderStatus(ord.id, meta.prevStatus)}
                         title="Volver al estado anterior"
-                        className="rounded-xl border border-slate-200 bg-white p-2.5 text-slate-600 hover:bg-slate-100"
+                        className={`touch-manipulation rounded-[14px] border p-2.5 transition ${
+                          isSage
+                            ? 'min-h-[46px] min-w-[46px] flex items-center justify-center border-[var(--lg-border)] bg-white text-[var(--lg-petrol)] hover:bg-[var(--lg-petrol-soft)]'
+                            : 'rounded-xl border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                        }`}
                       >
                         <RotateCcw className="h-4 w-4" />
                       </button>
@@ -372,7 +474,17 @@ export default function KitchenDisplayPage({
                         type="button"
                         disabled={busyId === ord.id}
                         onClick={() => handleOrderStatus(ord.id, meta.nextStatus)}
-                        className={`flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-extrabold shadow-sm transition disabled:opacity-50 ${meta.nextBtnClass}`}
+                        className={`flex flex-1 touch-manipulation items-center justify-center gap-2 text-sm font-extrabold shadow-sm transition disabled:opacity-50 ${
+                          isSage
+                            ? `min-h-[46px] rounded-[16px] py-2.5 ${
+                                ord.estado === 'pendiente'
+                                  ? 'lg-btn-petrol'
+                                  : ord.estado === 'en_preparacion'
+                                    ? 'lg-btn-sage'
+                                    : 'bg-[var(--lg-ink)] text-white hover:opacity-90'
+                              }`
+                            : `rounded-xl py-2.5 ${meta.nextBtnClass}`
+                        }`}
                       >
                         {meta.nextStatus === 'en_preparacion' && <Flame className="h-4 w-4" />}
                         {meta.nextStatus === 'listo' && <CheckCircle2 className="h-4 w-4" />}
@@ -380,7 +492,7 @@ export default function KitchenDisplayPage({
                         {meta.nextLabel}
                       </button>
                     ) : (
-                      <span className="flex-1 text-center text-xs font-bold text-slate-400">
+                      <span className={`flex-1 text-center text-xs font-bold ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-400'}`}>
                         Comanda entregada
                       </span>
                     )}

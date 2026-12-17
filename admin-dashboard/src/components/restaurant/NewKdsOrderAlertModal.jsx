@@ -1,9 +1,10 @@
 import { BellRing, ChefHat, Wine, ArrowRight } from 'lucide-react';
 import Modal from '../ui/Modal';
 
-export default function NewKdsOrderAlertModal({ alerts = [], onDismiss, onOpenKds }) {
+export default function NewKdsOrderAlertModal({ alerts = [], onDismiss, onOpenKds, theme = 'default' }) {
   if (!Array.isArray(alerts) || alerts.length === 0) return null;
 
+  const isSage = theme === 'sage';
   const isSingle = alerts.length === 1;
   const first = alerts[0];
   const isBar = first?.destinoKds === 'bar';
@@ -12,6 +13,7 @@ export default function NewKdsOrderAlertModal({ alerts = [], onDismiss, onOpenKd
     <Modal
       open={alerts.length > 0}
       onClose={onDismiss}
+      theme={theme}
       title={
         isSingle
           ? isBar
@@ -29,23 +31,35 @@ export default function NewKdsOrderAlertModal({ alerts = [], onDismiss, onOpenKd
       <div className="space-y-4">
         <div
           className={`flex items-center gap-3 rounded-2xl border p-3.5 ${
-            isBar ? 'border-fuchsia-200 bg-fuchsia-50' : 'border-amber-200 bg-amber-50'
+            isSage
+              ? isBar
+                ? 'border-[var(--lg-petrol)]/25 bg-[var(--lg-petrol-soft)]'
+                : 'border-[var(--lg-gold)]/60 bg-[var(--lg-gold-soft)]'
+              : isBar
+                ? 'border-fuchsia-200 bg-fuchsia-50'
+                : 'border-amber-200 bg-amber-50'
           }`}
         >
           <div
             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-sm animate-bounce ${
-              isBar ? 'bg-fuchsia-600' : 'bg-amber-500'
+              isSage
+                ? isBar
+                  ? 'bg-[var(--lg-petrol)]'
+                  : 'bg-[var(--lg-sage)]'
+                : isBar
+                  ? 'bg-fuchsia-600'
+                  : 'bg-amber-500'
             }`}
           >
             <BellRing className="h-6 w-6" />
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-extrabold text-slate-900">
+            <p className={`text-sm font-extrabold ${isSage ? 'text-[var(--lg-ink)]' : 'text-slate-900'}`}>
               {isSingle
                 ? `${first.enviadoPor || 'El camarero'} envió una nueva comanda desde ${first.mesaNombre}`
                 : 'Se recibieron nuevas comandas desde el salón'}
             </p>
-            <p className="text-xs text-slate-600">
+            <p className={`text-xs ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-600'}`}>
               Revisa los productos y pulsa &ldquo;Iniciar preparación&rdquo; en tu pantalla KDS.
             </p>
           </div>
@@ -58,14 +72,24 @@ export default function NewKdsOrderAlertModal({ alerts = [], onDismiss, onOpenKd
               <div
                 key={ord.id}
                 className={`rounded-2xl border-2 bg-white p-3.5 shadow-xs ${
-                  ordBar ? 'border-fuchsia-200' : 'border-amber-200'
+                  isSage
+                    ? 'border-[var(--lg-border)]'
+                    : ordBar
+                      ? 'border-fuchsia-200'
+                      : 'border-amber-200'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                   <div className="flex items-center gap-2">
                     <span
                       className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold text-white ${
-                        ordBar ? 'bg-fuchsia-600' : 'bg-amber-500'
+                        isSage
+                          ? ordBar
+                            ? 'bg-[var(--lg-petrol)]'
+                            : 'bg-[var(--lg-sage)]'
+                          : ordBar
+                            ? 'bg-fuchsia-600'
+                            : 'bg-amber-500'
                       }`}
                     >
                       {ordBar ? <Wine className="h-3.5 w-3.5" /> : <ChefHat className="h-3.5 w-3.5" />}
@@ -106,7 +130,11 @@ export default function NewKdsOrderAlertModal({ alerts = [], onDismiss, onOpenKd
           <button
             type="button"
             onClick={onDismiss}
-            className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className={`min-h-[44px] rounded-[14px] border px-4 py-2 text-xs font-semibold ${
+              isSage
+                ? 'border-[var(--lg-border)] bg-[var(--lg-cream)] text-[var(--lg-ink)] hover:bg-[var(--lg-petrol-soft)]'
+                : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
           >
             Entendido
           </button>
@@ -115,10 +143,14 @@ export default function NewKdsOrderAlertModal({ alerts = [], onDismiss, onOpenKd
               type="button"
               autoFocus
               onClick={() => onOpenKds(isBar ? 'bar' : 'cocina')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 ${
-                isBar
-                  ? 'bg-gradient-to-r from-violet-600 to-fuchsia-600'
-                  : 'bg-gradient-to-r from-amber-500 to-orange-500'
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[14px] px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 ${
+                isSage
+                  ? isBar
+                    ? 'lg-btn-petrol'
+                    : 'lg-btn-sage'
+                  : isBar
+                    ? 'bg-gradient-to-r from-violet-600 to-fuchsia-600'
+                    : 'bg-gradient-to-r from-amber-500 to-orange-500'
               }`}
             >
               Ir a {isBar ? 'Bar (KDS)' : 'Cocina (KDS)'}

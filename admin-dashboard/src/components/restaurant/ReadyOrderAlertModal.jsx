@@ -1,12 +1,19 @@
 import { BellRing, ChefHat, Wine, CheckCircle2, ExternalLink } from 'lucide-react';
 import Modal from '../ui/Modal';
 
-export default function ReadyOrderAlertModal({ alerts = [], onDismiss, onOpenKds }) {
+export default function ReadyOrderAlertModal({
+  alerts = [],
+  onDismiss,
+  onOpenKds,
+  theme = 'default'
+}) {
   if (!Array.isArray(alerts) || alerts.length === 0) return null;
 
+  const isSage = theme === 'sage';
   const isSingle = alerts.length === 1;
   const first = alerts[0];
   const isFirstBar = first?.destinoKds === 'bar';
+  const allDirectCounter = alerts.every((o) => o?.origen === 'tpv' || !o?.accountId);
 
   return (
     <Modal
@@ -16,23 +23,38 @@ export default function ReadyOrderAlertModal({ alerts = [], onDismiss, onOpenKds
       subtitle={
         isSingle
           ? `${first.mesaNombre}${first.areaNombre ? ` · ${first.areaNombre}` : ''} · ${first.numeroComanda}`
-          : 'Tus pedidos ya están listos para recoger y llevar a la mesa.'
+          : allDirectCounter
+            ? 'Tus pedidos solicitados en Caja ya están listos para entregar.'
+            : 'Tus pedidos ya están listos para recoger y llevar a la mesa.'
       }
       maxWidth="max-w-lg"
+      theme={theme}
     >
       <div className="space-y-4">
-        <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm animate-bounce">
+        <div
+          className={`flex items-center gap-3 rounded-2xl border p-3.5 ${
+            isSage
+              ? 'border-[var(--lg-sage)]/35 bg-[var(--lg-sage-soft)]'
+              : 'border-emerald-200 bg-emerald-50'
+          }`}
+        >
+          <div
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-sm animate-bounce ${
+              isSage ? 'bg-[var(--lg-sage)]' : 'bg-emerald-600'
+            }`}
+          >
             <BellRing className="h-6 w-6" />
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-extrabold text-emerald-950">
+            <p className={`text-sm font-extrabold ${isSage ? 'text-[var(--lg-ink)]' : 'text-emerald-950'}`}>
               {isSingle
                 ? `${isFirstBar ? 'Bar (KDS)' : 'Cocina (KDS)'} marcó la orden como Lista`
                 : 'Cocina / Bar marcaron tus órdenes como Listas'}
             </p>
-            <p className="text-xs text-emerald-800">
-              Ya puedes pasar a recoger y servir en la mesa correspondiente.
+            <p className={`text-xs ${isSage ? 'text-[var(--lg-muted)]' : 'text-emerald-800'}`}>
+              {allDirectCounter
+                ? 'La elaboración ha terminado. Ya puedes entregar el pedido al cliente en Caja / Barra.'
+                : 'Ya puedes pasar a recoger y servir en la mesa correspondiente.'}
             </p>
           </div>
         </div>
@@ -82,7 +104,13 @@ export default function ReadyOrderAlertModal({ alerts = [], onDismiss, onOpenKds
                           </p>
                         )}
                       </div>
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isSage
+                            ? 'bg-[var(--lg-sage-soft)] text-[var(--lg-petrol)]'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
                         <CheckCircle2 className="h-3 w-3" />
                         Listo
                       </span>
@@ -112,7 +140,11 @@ export default function ReadyOrderAlertModal({ alerts = [], onDismiss, onOpenKds
             type="button"
             autoFocus
             onClick={onDismiss}
-            className="w-full rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-md hover:opacity-95 sm:w-auto"
+            className={`w-full rounded-xl px-5 py-2.5 text-sm font-extrabold text-white shadow-md hover:opacity-95 sm:w-auto ${
+              isSage
+                ? 'lg-btn-sage min-h-[48px] rounded-[16px]'
+                : 'bg-gradient-to-r from-emerald-600 to-teal-600'
+            }`}
           >
             Entendido
           </button>

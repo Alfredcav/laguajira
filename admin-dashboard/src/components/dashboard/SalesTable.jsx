@@ -17,8 +17,10 @@ export default function SalesTable({
   config,
   pageSize = 6,
   title = 'Últimas Ventas y Tickets',
-  onEditSale = null
+  onEditSale = null,
+  theme = 'default'
 }) {
+  const isSage = theme === 'sage';
   const [search, setSearch] = useState('');
   const [payFilter, setPayFilter] = useState('all');
   const [page, setPage] = useState(1);
@@ -41,16 +43,30 @@ export default function SalesTable({
   const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   return (
-    <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+    <div
+      className={
+        isSage
+          ? 'lg-soft-card p-5'
+          : 'rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm'
+      }
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-          <p className="text-xs text-slate-500">Tickets guardados en disco duro y listos para imprimir</p>
+          <h2 className={`text-base font-bold ${isSage ? 'text-[var(--lg-ink)]' : 'font-semibold text-slate-900'}`}>
+            {title}
+          </h2>
+          <p className={`text-xs ${isSage ? 'text-[var(--lg-muted)]' : 'text-slate-500'}`}>
+            Tickets guardados en disco duro y listos para imprimir
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <Search
+              className={`pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 ${
+                isSage ? 'text-[var(--lg-muted)]' : 'text-slate-400'
+              }`}
+            />
             <input
               type="search"
               value={search}
@@ -59,7 +75,11 @@ export default function SalesTable({
                 setPage(1);
               }}
               placeholder="Buscar ticket o artículo..."
-              className="rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-800 placeholder-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none"
+              className={`rounded-xl border py-2 pl-8 pr-3 text-xs placeholder-slate-400 focus:bg-white focus:outline-none ${
+                isSage
+                  ? 'border-[var(--lg-border)] bg-[var(--lg-cream)] text-[var(--lg-ink)] focus:border-[var(--lg-sage)]'
+                  : 'border-slate-200 bg-slate-50 text-slate-800 focus:border-violet-500'
+              }`}
             />
           </div>
 
@@ -69,7 +89,11 @@ export default function SalesTable({
               setPayFilter(e.target.value);
               setPage(1);
             }}
-            className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-violet-500 focus:outline-none"
+            className={`rounded-xl border bg-white px-2.5 py-2 text-xs font-medium focus:outline-none ${
+              isSage
+                ? 'border-[var(--lg-border)] text-[var(--lg-ink)] focus:border-[var(--lg-sage)]'
+                : 'border-slate-200 text-slate-700 focus:border-violet-500'
+            }`}
           >
             <option value="all">Todos los pagos</option>
             <option value="efectivo">Efectivo</option>
@@ -105,8 +129,13 @@ export default function SalesTable({
                 const payLabel = PAY_LABEL[s.metodoPago] || 'Efectivo';
                 const pdfUrl = s.pdfUrl || (s.pdfArchivo ? `/tickets/${s.pdfArchivo}` : '');
                 return (
-                  <tr key={s.id} className="transition hover:bg-slate-50/80">
-                    <td className="py-3.5 pr-3 font-semibold text-violet-700">{s.numeroTicket}</td>
+                  <tr
+                    key={s.id}
+                    className={`transition ${isSage ? 'hover:bg-[var(--lg-cream)]/80' : 'hover:bg-slate-50/80'}`}
+                  >
+                    <td className={`py-3.5 pr-3 font-semibold ${isSage ? 'text-[var(--lg-petrol)]' : 'text-violet-700'}`}>
+                      {s.numeroTicket}
+                    </td>
                     <td className="px-3 py-3.5 text-xs text-slate-500">{formatDateEs(s.fecha)}</td>
                     <td className="px-3 py-3.5">
                       <p className="max-w-xs truncate text-xs font-medium text-slate-800" title={itemsText}>
@@ -142,7 +171,11 @@ export default function SalesTable({
                             href={pdfUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-700 transition hover:bg-violet-100"
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                              isSage
+                                ? 'bg-[var(--lg-sage-soft)] text-[var(--lg-petrol)] hover:bg-[var(--lg-petrol-soft)]'
+                                : 'bg-violet-50 text-violet-700 hover:bg-violet-100'
+                            }`}
                           >
                             <FileText className="h-3.5 w-3.5" />
                             Ver PDF

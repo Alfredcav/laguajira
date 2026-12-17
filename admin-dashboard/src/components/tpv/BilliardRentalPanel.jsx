@@ -1,24 +1,73 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Timer,
   Play,
   Pause,
   RotateCcw,
   Banknote,
-  ShoppingCart,
-  Clock
+  Clock,
+  PlusCircle,
+  AlertCircle,
+  FileText,
+  CheckCircle2
 } from 'lucide-react';
 import Modal from '../ui/Modal';
 import { formatMoney, roundCurrency } from '../../utils/format';
 
-const STORAGE_KEY = 'tpv_billiard_timer_v1';
+function BilliardBallIcon({ className = 'h-5 w-5' }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle
+        cx="12"
+        cy="12"
+        r="9.5"
+        fill="currentColor"
+        fillOpacity="0.18"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+      <circle cx="12" cy="11.5" r="4.6" fill="white" />
+      <circle cx="12" cy="10.25" r="1.05" stroke="#1B3B5A" strokeWidth="1.2" />
+      <circle cx="12" cy="12.8" r="1.25" stroke="#1B3B5A" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+function createClientRequestId() {
+  if (typeof window !== 'undefined' && window.crypto) {
+    if (typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    if (typeof window.crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  return `billiard-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+const STORAGE_KEY = 'tpv_billiard_countdown_v2';
+const QUICK_HOURS = [
+  { value: '0.5', label: '30 min' },
+  { value: '1', label: '1 h' },
+  { value: '1.5', label: '1.5 h' },
+  { value: '2', label: '2 h' },
+  { value: '3', label: '3 h' },
+  { value: '4', label: '4 h' }
+];
 const QUICK_AMOUNTS = [100, 200, 300, 500, 1000];
 
 const INITIAL_TIMER_STATE = {
-  status: 'idle', // 'idle' | 'running' | 'paused'
+  status: 'idle', // 'idle' | 'running' | 'paused' | 'finished'
+  durationMs: 0,
+  remainingAtPauseMs: 0,
   startedAtMs: null,
   firstStartedAtIso: null,
-  accumulatedMs: 0
+  alertedFinish: false
 };
 
 function loadTimerState() {
@@ -27,18 +76,55 @@ function loadTimerState() {
     if (!raw) return INITIAL_TIMER_STATE;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return INITIAL_TIMER_STATE;
-    const status = ['idle', 'running', 'paused'].includes(parsed.status) ? parsed.status : 'idle';
-    const accumulatedMs = Math.max(0, Number(parsed.accumulatedMs) || 0);
+
+    const status = ['idle', 'running', 'paused', 'finished'].includes(parsed.status)
+      ? parsed.status
+      : 'idle';
+    const durationMs = Math.max(0, Number(parsed.durationMs) || 0);
+    let remainingAtPauseMs = Math.max(0, Number(parsed.remainingAtPauseMs) || 0);
     const startedAtMs =
       status === 'running' && Number.isFinite(Number(parsed.startedAtMs))
         ? Number(parsed.startedAtMs)
         : null;
     const firstStartedAtIso =
       typeof parsed.firstStartedAtIso === 'string' ? parsed.firstStartedAtIso : null;
-    if (status === 'running' && !startedAtMs) {
-      return { ...INITIAL_TIMER_STATE, status: accumulatedMs > 0 ? 'paused' : 'idle', accumulatedMs };
+    const alertedFinish = Boolean(parsed.alertedFinish);
+
+    if (status === 'running') {
+      if (!startedAtMs) {
+        return {
+          ...INITIAL_TIMER_STATE,
+          status: remainingAtPauseMs > 0 ? 'paused' : 'idle',
+          durationMs,
+          remainingAtPauseMs,
+          firstStartedAtIso
+        };
+      }
+      const left = remainingAtPauseMs - Math.max(0, Date.now() - startedAtMs);
+      if (left <= 0) {
+        return {
+          status: 'finished',
+          durationMs,
+          remainingAtPauseMs: 0,
+          startedAtMs: null,
+          firstStartedAtIso,
+          alertedFinish: true
+        };
+      }
     }
-    return { status, startedAtMs, firstStartedAtIso, accumulatedMs };
+
+    if (status === 'paused' && remainingAtPauseMs <= 0) {
+      return INITIAL_TIMER_STATE;
+    }
+
+    return {
+      status,
+      durationMs,
+      remainingAtPauseMs,
+      startedAtMs,
+      firstStartedAtIso,
+      alertedFinish
+    };
   } catch {
     return INITIAL_TIMER_STATE;
   }
@@ -52,21 +138,56 @@ function saveTimerState(state) {
   }
 }
 
+function playBilliardFinishSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [880, 660, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.18);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.18);
+      gain.gain.exponentialRampToValueAtTime(0.2, now + idx * 0.18 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.18 + 0.17);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.18);
+      osc.stop(now + idx * 0.18 + 0.18);
+    });
+    window.setTimeout(() => ctx.close?.().catch?.(() => {}), 800);
+  } catch {
+    // Ignorar si el navegador bloquea reproducción automática de audio
+  }
+}
+
 function formatStopwatch(ms) {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
   return [hours, minutes, seconds].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
+function formatHoursHuman(hoursNumeric) {
+  if (!Number.isFinite(hoursNumeric) || hoursNumeric <= 0) return '0 h';
+  const totalMins = Math.round(hoursNumeric * 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h === 0) return `${m} min`;
+  if (m === 0) return `${h} h`;
+  return `${h} h ${m} min`;
+}
+
 function formatDurationHuman(ms) {
-  const totalMinutes = Math.floor(Math.max(0, ms) / 60000);
+  const totalMinutes = Math.ceil(Math.max(0, ms) / 60000);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  if (ms <= 0) return 'Sin cronómetro';
-  if (totalMinutes < 1) {
-    const secs = Math.max(1, Math.floor(ms / 1000));
+  if (ms <= 0) return '00:00';
+  if (ms < 60000) {
+    const secs = Math.max(1, Math.ceil(ms / 1000));
     return `${secs} seg`;
   }
   if (hours === 0) return `${minutes} min`;
@@ -74,26 +195,37 @@ function formatDurationHuman(ms) {
   return `${hours} h ${minutes} min`;
 }
 
-function formatShortTime(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
+function formatShortTime(msOrIso) {
+  if (!msOrIso) return '';
+  const d = new Date(msOrIso);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
 }
 
 export default function BilliardRentalPanel({
   config,
+  onCompleteSale,
   onAddToCart,
   variant = 'default',
+  theme = 'default',
+  collapsed = false,
+  onExpandSidebar = null,
   onActionComplete
 }) {
+  const isSage = theme === 'sage';
   const [timer, setTimer] = useState(loadTimerState);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [panelModalOpen, setPanelModalOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const [hoursInput, setHoursInput] = useState('1');
   const [amountInput, setAmountInput] = useState('');
+  const [cashReceived, setCashReceived] = useState('');
   const [noteInput, setNoteInput] = useState('');
-  const [resetAfterAdd, setResetAfterAdd] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [saleResult, setSaleResult] = useState(null);
   const [error, setError] = useState('');
+  const savingRef = useRef(false);
+  const saleRequestIdRef = useRef(null);
 
   useEffect(() => {
     saveTimerState(timer);
@@ -104,39 +236,62 @@ export default function BilliardRentalPanel({
     setNowMs(Date.now());
     const id = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 1000);
+    }, 500);
     return () => window.clearInterval(id);
   }, [timer.status]);
 
-  const elapsedMs = useMemo(() => {
+  const remainingMs = useMemo(() => {
     if (timer.status === 'running' && timer.startedAtMs) {
-      return Math.max(0, timer.accumulatedMs + Math.max(0, nowMs - timer.startedAtMs));
+      return Math.max(0, timer.remainingAtPauseMs - Math.max(0, nowMs - timer.startedAtMs));
     }
-    return Math.max(0, timer.accumulatedMs);
+    if (timer.status === 'paused') {
+      return Math.max(0, timer.remainingAtPauseMs);
+    }
+    return 0;
   }, [timer, nowMs]);
 
-  const startOrResumeTimer = () => {
-    const now = Date.now();
-    setNowMs(now);
-    setTimer((prev) => ({
-      status: 'running',
-      startedAtMs: now,
-      firstStartedAtIso: prev.firstStartedAtIso || new Date(now).toISOString(),
-      accumulatedMs: prev.accumulatedMs
-    }));
-  };
+  useEffect(() => {
+    if (timer.status === 'running' && remainingMs <= 0) {
+      if (!timer.alertedFinish) {
+        playBilliardFinishSound();
+      }
+      setTimer((prev) => ({
+        ...prev,
+        status: 'finished',
+        remainingAtPauseMs: 0,
+        startedAtMs: null,
+        alertedFinish: true
+      }));
+    }
+  }, [timer.status, timer.alertedFinish, remainingMs]);
 
   const pauseTimer = () => {
     const now = Date.now();
     setNowMs(now);
     setTimer((prev) => {
       if (prev.status !== 'running') return prev;
-      const extra = prev.startedAtMs ? Math.max(0, now - prev.startedAtMs) : 0;
+      const left = prev.startedAtMs
+        ? Math.max(0, prev.remainingAtPauseMs - Math.max(0, now - prev.startedAtMs))
+        : prev.remainingAtPauseMs;
       return {
-        status: 'paused',
-        startedAtMs: null,
-        firstStartedAtIso: prev.firstStartedAtIso,
-        accumulatedMs: prev.accumulatedMs + extra
+        ...prev,
+        status: left <= 0 ? 'finished' : 'paused',
+        remainingAtPauseMs: left,
+        startedAtMs: null
+      };
+    });
+  };
+
+  const resumeTimer = () => {
+    const now = Date.now();
+    setNowMs(now);
+    setTimer((prev) => {
+      if (prev.remainingAtPauseMs <= 0) return prev;
+      return {
+        ...prev,
+        status: 'running',
+        startedAtMs: now,
+        alertedFinish: false
       };
     });
   };
@@ -145,488 +300,814 @@ export default function BilliardRentalPanel({
     setTimer(INITIAL_TIMER_STATE);
   };
 
-  const openChargeModal = ({ stopIfRunning = false } = {}) => {
-    if (stopIfRunning && timer.status === 'running') {
-      pauseTimer();
-    }
+  const currencySymbol = config?.currencySymbol || 'CUP';
+  const hourlyRate = useMemo(() => {
+    const raw = Number(config?.billiardHourlyRate || 0);
+    return Number.isFinite(raw) && raw > 0 ? roundCurrency(raw) : 0;
+  }, [config?.billiardHourlyRate]);
+  const rateLocked = hourlyRate > 0;
+
+  const openStartOrExtendModal = () => {
+    setPanelModalOpen(false);
     setError('');
-    setAmountInput('');
+    setHoursInput('1');
+    setAmountInput(rateLocked ? String(roundCurrency(hourlyRate)) : '');
+    setCashReceived('');
     setNoteInput('');
-    setResetAfterAdd(true);
+    saleRequestIdRef.current = null;
     setModalOpen(true);
   };
 
+  const handleHoursChange = (nextHours) => {
+    setHoursInput(nextHours);
+    if (error) setError('');
+  };
+
+  useEffect(() => {
+    if (!savingRef.current) {
+      saleRequestIdRef.current = null;
+    }
+  }, [hoursInput, amountInput, cashReceived, noteInput]);
+
+  const parsedHours = useMemo(() => {
+    const trimmed = String(hoursInput || '').trim();
+    if (trimmed === '') return NaN;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : NaN;
+  }, [hoursInput]);
+
+  const hoursValid = Number.isFinite(parsedHours) && parsedHours > 0 && parsedHours <= 24;
+
   const parsedAmount = useMemo(() => {
+    if (rateLocked) {
+      return hoursValid ? roundCurrency(parsedHours * hourlyRate) : NaN;
+    }
     const trimmed = String(amountInput || '').trim();
     if (trimmed === '') return NaN;
     const n = Number(trimmed);
     return Number.isFinite(n) ? roundCurrency(n) : NaN;
-  }, [amountInput]);
+  }, [rateLocked, hoursValid, parsedHours, hourlyRate, amountInput]);
+
+  const parsedCashReceived = useMemo(() => {
+    const trimmed = String(cashReceived || '').trim();
+    if (trimmed === '') return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? roundCurrency(n) : NaN;
+  }, [cashReceived]);
 
   const amountValid = Number.isFinite(parsedAmount) && parsedAmount > 0;
+  const customerNameValid = noteInput.trim().length > 0;
+  const cashOk =
+    parsedCashReceived !== null &&
+    Number.isFinite(parsedCashReceived) &&
+    amountValid &&
+    parsedCashReceived >= parsedAmount;
+  const changeAmount =
+    parsedCashReceived !== null && amountValid
+      ? Math.max(0, roundCurrency(parsedCashReceived - parsedAmount))
+      : 0;
+  const isAddingExtraTime = timer.status === 'running' || timer.status === 'paused';
 
   const previewDescription = useMemo(() => {
     const parts = [];
-    if (elapsedMs > 0) {
-      const startLabel = formatShortTime(timer.firstStartedAtIso);
-      const endLabel = formatShortTime(new Date().toISOString());
-      const range = startLabel && endLabel ? ` (${startLabel} - ${endLabel})` : '';
-      parts.push(`Tiempo: ${formatStopwatch(elapsedMs)}${range}`);
+    if (hoursValid) {
+      const addMs = Math.round(parsedHours * 3600 * 1000);
+      const startMs = Date.now();
+      const baseRemaining =
+        timer.status === 'running' || timer.status === 'paused' ? remainingMs : 0;
+      const estimatedEndMs = startMs + baseRemaining + addMs;
+      const range = ` (${formatShortTime(startMs)} - ${formatShortTime(estimatedEndMs)})`;
+      parts.push(
+        `${isAddingExtraTime ? 'Tiempo extra' : 'Tiempo contratado'}: ${formatHoursHuman(parsedHours)}${range}`
+      );
     } else {
-      parts.push('Cobro directo por renta de mesa');
+      parts.push('Renta de mesa de billar');
     }
     if (noteInput.trim()) {
       parts.push(noteInput.trim());
     }
     return parts.join(' · ');
-  }, [elapsedMs, timer.firstStartedAtIso, noteInput]);
+  }, [hoursValid, parsedHours, timer.status, remainingMs, isAddingExtraTime, noteInput]);
 
-  const handleConfirmAdd = (e) => {
+  const handleConfirmStartAndCharge = async (e) => {
     e.preventDefault();
+    if (savingRef.current) return;
+    if (!hoursValid) {
+      setError('Indica una cantidad de horas válida mayor a 0 (ej: 0.5, 1, 2).');
+      return;
+    }
     if (!amountValid) {
       setError('Escribe un monto válido mayor a 0 para cobrar la mesa de billar.');
       return;
     }
-
-    onAddToCart?.({
-      producto: 'Renta Mesa de Billar',
-      descripcion: previewDescription,
-      precio: parsedAmount
-    });
-
-    if (resetAfterAdd && (timer.status !== 'idle' || elapsedMs > 0)) {
-      resetTimer();
+    if (!customerNameValid) {
+      setError('Escribe el nombre y apellido del cliente para continuar.');
+      return;
+    }
+    if (!cashOk) {
+      setError('Indica el dinero recibido igual o mayor al monto a cobrar.');
+      return;
     }
 
+    const addedMs = Math.max(60000, Math.round(parsedHours * 3600 * 1000));
+
+    if (typeof onCompleteSale === 'function') {
+      savingRef.current = true;
+      setSubmitting(true);
+      setError('');
+      try {
+        if (!saleRequestIdRef.current) {
+          saleRequestIdRef.current = createClientRequestId();
+        }
+        const result = await onCompleteSale({
+          items: [
+            {
+              id: null,
+              itemType: 'service',
+              elaboratedProductId: null,
+              producto: 'Renta Mesa de Billar',
+              descripcion: previewDescription,
+              precio: parsedAmount,
+              cantidad: 1
+            }
+          ],
+          metodoPago: 'efectivo',
+          efectivoRecibido: parsedCashReceived,
+          notas: noteInput.trim() ? `Billar · ${noteInput.trim()}` : 'Renta Mesa de Billar',
+          clientRequestId: saleRequestIdRef.current
+        });
+        saleRequestIdRef.current = null;
+        setSaleResult(result);
+      } catch (err) {
+        setError(err?.message || 'No se pudo registrar el cobro de la renta de billar.');
+        return;
+      } finally {
+        savingRef.current = false;
+        setSubmitting(false);
+      }
+    } else {
+      onAddToCart?.({
+        producto: 'Renta Mesa de Billar',
+        descripcion: previewDescription,
+        precio: parsedAmount
+      });
+    }
+
+    const now = Date.now();
+    setNowMs(now);
+
+    setTimer((prev) => {
+      const currentLeft =
+        prev.status === 'running' && prev.startedAtMs
+          ? Math.max(0, prev.remainingAtPauseMs - Math.max(0, now - prev.startedAtMs))
+          : prev.status === 'paused'
+            ? Math.max(0, prev.remainingAtPauseMs)
+            : 0;
+      const isFresh = prev.status === 'idle' || prev.status === 'finished';
+
+      return {
+        status: 'running',
+        durationMs: isFresh ? addedMs : prev.durationMs + addedMs,
+        remainingAtPauseMs: currentLeft + addedMs,
+        startedAtMs: now,
+        firstStartedAtIso: isFresh
+          ? new Date(now).toISOString()
+          : prev.firstStartedAtIso || new Date(now).toISOString(),
+        alertedFinish: false
+      };
+    });
+
     setModalOpen(false);
+    setHoursInput('1');
     setAmountInput('');
+    setCashReceived('');
     setNoteInput('');
     setError('');
     onActionComplete?.();
   };
-
-  const currencySymbol = config?.currencySymbol || 'CUP';
   const isRunning = timer.status === 'running';
-  const isPaused = timer.status === 'paused' && elapsedMs > 0;
+  const isPaused = timer.status === 'paused' && remainingMs > 0;
+  const isFinished = timer.status === 'finished';
   const isSidebar = variant === 'sidebar';
+
+  const progressPct =
+    timer.durationMs > 0 ? Math.min(100, Math.max(0, Math.round((remainingMs / timer.durationMs) * 100))) : 0;
+
+  const estimatedEndTime =
+    isRunning && remainingMs > 0 ? formatShortTime(nowMs + remainingMs) : '';
 
   return (
     <>
       {isSidebar ? (
-        <div
-          className={`rounded-xl border p-3 space-y-2.5 transition ${
-            isRunning
-              ? 'border-emerald-500/40 bg-emerald-950/35'
-              : isPaused
-                ? 'border-amber-500/40 bg-amber-950/30'
-                : 'border-slate-800 bg-slate-900/80'
+        <button
+          type="button"
+          onClick={() => {
+            onActionComplete?.();
+            setPanelModalOpen(true);
+          }}
+          aria-label="Abrir alerta de Mesa de billar"
+          title="Mesa de billar"
+          className={`flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-3 rounded-[18px] px-3.5 py-2.5 text-sm font-bold transition active:scale-[0.98] ${
+            collapsed ? 'lg:px-0' : ''
+          } ${
+            isFinished
+              ? 'bg-[var(--lg-coral)]/30 text-white animate-pulse hover:bg-[var(--lg-coral)]/40'
+              : isRunning
+                ? 'bg-[var(--lg-sage)]/30 text-white hover:bg-[var(--lg-sage)]/40'
+                : isPaused
+                  ? 'bg-[var(--lg-gold)]/25 text-white hover:bg-[var(--lg-gold)]/35'
+                  : 'text-white/82 hover:bg-white/10 hover:text-white'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <div
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                  isRunning
-                    ? 'bg-emerald-500/20 text-emerald-300'
+          <BilliardBallIcon className="h-6 w-6 shrink-0" />
+          {!collapsed && <span className="flex-1 text-left">Mesa de billar</span>}
+        </button>
+      ) : (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-sm transition ${
+            isFinished
+              ? 'border-rose-400 bg-rose-50/90'
+              : isRunning
+                ? 'border-emerald-300 bg-emerald-50/75'
+                : isPaused
+                  ? 'border-amber-300 bg-amber-50/75'
+                  : 'border-slate-200/80 bg-white'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                isFinished
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : isRunning
+                    ? 'bg-emerald-600 text-white shadow-xs'
                     : isPaused
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-slate-800 text-emerald-400'
-                }`}
-              >
-                <Timer className="h-4 w-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="truncate text-xs font-bold text-white">Mesa de billar</p>
-                <p className="text-[10px] text-slate-400">Sin inventario</p>
-              </div>
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'bg-emerald-50 text-emerald-700'
+              }`}
+            >
+              <Timer className="h-5 w-5" />
             </div>
 
-            {isRunning ? (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                En uso
-              </span>
-            ) : isPaused ? (
-              <span className="shrink-0 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                Pausada
-              </span>
-            ) : (
-              <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
-                Libre
-              </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900">Mesa de billar</h3>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                  Regresivo
+                </span>
+                {hourlyRate > 0 && (
+                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                    {formatMoney(hourlyRate, config)} / h
+                  </span>
+                )}
+                {isFinished ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white animate-pulse">
+                    ¡Tiempo terminado!
+                  </span>
+                ) : isRunning ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                    En uso
+                  </span>
+                ) : isPaused ? (
+                  <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-white">
+                    Pausada
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                    Libre
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
+                <span
+                  className={`font-mono text-sm font-extrabold tracking-tight ${
+                    isFinished ? 'text-rose-700' : 'text-slate-900'
+                  }`}
+                >
+                  {formatStopwatch(remainingMs)}
+                </span>
+                {remainingMs > 0 && (
+                  <span className="font-semibold text-slate-500">
+                    (restante: {formatDurationHuman(remainingMs)})
+                  </span>
+                )}
+                {estimatedEndTime && (
+                  <span className="inline-flex items-center gap-1 text-slate-500">
+                    <Clock className="h-3.5 w-3.5" />
+                    Fin aprox: {estimatedEndTime}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {timer.status === 'idle' && (
+              <button
+                type="button"
+                onClick={openStartOrExtendModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+              >
+                <Play className="h-3.5 w-3.5" />
+                Inicio
+              </button>
+            )}
+
+            {isRunning && (
+              <>
+                <button
+                  type="button"
+                  onClick={pauseTimer}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900 transition hover:bg-amber-200"
+                >
+                  <Pause className="h-3.5 w-3.5" />
+                  Pausar
+                </button>
+                <button
+                  type="button"
+                  onClick={openStartOrExtendModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95"
+                >
+                  <PlusCircle className="h-4 w-4" />
+                  Agregar horas y cobrar
+                </button>
+                <button
+                  type="button"
+                  onClick={resetTimer}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Liberar
+                </button>
+              </>
+            )}
+
+            {isPaused && (
+              <>
+                <button
+                  type="button"
+                  onClick={resumeTimer}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Reanudar
+                </button>
+                <button
+                  type="button"
+                  onClick={openStartOrExtendModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95"
+                >
+                  <PlusCircle className="h-4 w-4" />
+                  + Horas
+                </button>
+                <button
+                  type="button"
+                  onClick={resetTimer}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Liberar
+                </button>
+              </>
+            )}
+
+            {isFinished && (
+              <>
+                <button
+                  type="button"
+                  onClick={openStartOrExtendModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Nuevo inicio
+                </button>
+                <button
+                  type="button"
+                  onClick={resetTimer}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Liberar mesa
+                </button>
+              </>
             )}
           </div>
-
-          <div className="rounded-lg bg-slate-950/70 px-2.5 py-2 text-center">
-            <p className="font-mono text-lg font-extrabold tracking-wider text-white">
-              {formatStopwatch(elapsedMs)}
-            </p>
-            <div className="mt-0.5 flex items-center justify-center gap-2 text-[10px] text-slate-400">
-              <span>{formatDurationHuman(elapsedMs)}</span>
-              {timer.firstStartedAtIso && (isRunning || isPaused) && (
-                <span>· Inicio {formatShortTime(timer.firstStartedAtIso)}</span>
-              )}
-            </div>
-          </div>
-
-          {timer.status === 'idle' && (
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={startOrResumeTimer}
-                className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-500"
-              >
-                <Play className="h-3 w-3" />
-                Iniciar
-              </button>
-              <button
-                type="button"
-                onClick={() => openChargeModal({ stopIfRunning: false })}
-                className="inline-flex items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-violet-600 to-blue-600 px-2 py-1.5 text-[11px] font-bold text-white transition hover:opacity-95"
-              >
-                <Banknote className="h-3.5 w-3.5" />
-                Cobrar
-              </button>
-            </div>
-          )}
-
-          {isRunning && (
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={pauseTimer}
-                className="inline-flex items-center justify-center gap-1 rounded-lg bg-amber-500/20 px-2 py-1.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/30"
-              >
-                <Pause className="h-3 w-3" />
-                Pausar
-              </button>
-              <button
-                type="button"
-                onClick={() => openChargeModal({ stopIfRunning: true })}
-                className="inline-flex items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-violet-600 to-blue-600 px-2 py-1.5 text-[11px] font-bold text-white transition hover:opacity-95"
-              >
-                <Banknote className="h-3.5 w-3.5" />
-                Cobrar
-              </button>
-            </div>
-          )}
-
-          {isPaused && (
-            <div className="space-y-1.5">
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={startOrResumeTimer}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-500"
-                >
-                  <Play className="h-3 w-3" />
-                  Seguir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openChargeModal({ stopIfRunning: false })}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-violet-600 to-blue-600 px-2 py-1.5 text-[11px] font-bold text-white transition hover:opacity-95"
-                >
-                  <Banknote className="h-3.5 w-3.5" />
-                  Cobrar
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={resetTimer}
-                className="flex w-full items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white"
-              >
-                <RotateCcw className="h-3 w-3" />
-                Reiniciar cronómetro
-              </button>
-            </div>
-          )}
         </div>
-      ) : (
-      <div
-        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-sm transition ${
-          isRunning
-            ? 'border-emerald-300 bg-emerald-50/75'
-            : isPaused
-              ? 'border-amber-300 bg-amber-50/75'
-              : 'border-slate-200/80 bg-white'
-        }`}
+      )}
+
+      <Modal
+        open={panelModalOpen}
+        onClose={() => setPanelModalOpen(false)}
+        theme={theme}
+        title="Mesa de billar"
+        subtitle={
+          hourlyRate > 0
+            ? `Cronómetro regresivo · ${formatMoney(hourlyRate, config)} / h`
+            : 'Cronómetro regresivo'
+        }
+        maxWidth="max-w-md"
       >
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="space-y-4">
           <div
-            className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-              isRunning
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : isPaused
-                  ? 'bg-amber-500 text-white shadow-xs'
-                  : 'bg-emerald-50 text-emerald-700'
+            className={`rounded-[18px] border p-4 text-center ${
+              isFinished
+                ? 'border-[var(--lg-coral)]/70 bg-[var(--lg-coral-soft)]'
+                : isRunning
+                  ? 'border-[var(--lg-sage)]/40 bg-[var(--lg-sage-soft)]'
+                  : isPaused
+                    ? 'border-[var(--lg-gold)]/70 bg-[var(--lg-gold-soft)]'
+                    : 'border-[var(--lg-border)] bg-[var(--lg-cream)]'
             }`}
           >
-            <Timer className="h-5 w-5" />
-          </div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2">
+                <div
+                  className={`flex h-9 w-9 items-center justify-center rounded-xl text-white ${
+                    isFinished
+                      ? 'bg-[var(--lg-coral)]'
+                      : isRunning
+                        ? 'bg-[var(--lg-sage)]'
+                        : isPaused
+                          ? 'bg-[var(--lg-gold)] text-[var(--lg-ink)]'
+                          : 'bg-[var(--lg-petrol)]'
+                  }`}
+                >
+                  <BilliardBallIcon className="h-5 w-5" />
+                </div>
+                <span className="text-sm font-extrabold text-[var(--lg-ink)]">Estado actual</span>
+              </div>
 
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-bold text-slate-900">Mesa de billar</h3>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                Sin inventario
-              </span>
-              {isRunning ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+              {isFinished ? (
+                <span className="rounded-full bg-[var(--lg-coral)] px-3 py-1 text-xs font-extrabold text-white animate-pulse">
+                  ¡Tiempo terminado!
+                </span>
+              ) : isRunning ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--lg-sage)] px-3 py-1 text-xs font-extrabold text-white">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
                   En uso
                 </span>
               ) : isPaused ? (
-                <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-white">
+                <span className="rounded-full bg-[var(--lg-gold)] px-3 py-1 text-xs font-extrabold text-[var(--lg-ink)]">
                   Pausada
                 </span>
               ) : (
-                <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-[var(--lg-muted)]">
                   Libre
                 </span>
               )}
             </div>
 
-            <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
-              <span className="font-mono text-sm font-extrabold tracking-tight text-slate-900">
-                {formatStopwatch(elapsedMs)}
-              </span>
-              {elapsedMs > 0 && (
-                <span className="font-semibold text-slate-500">
-                  ({formatDurationHuman(elapsedMs)})
-                </span>
-              )}
-              {timer.firstStartedAtIso && (isRunning || isPaused) && (
-                <span className="inline-flex items-center gap-1 text-slate-500">
-                  <Clock className="h-3.5 w-3.5" />
-                  Inicio: {formatShortTime(timer.firstStartedAtIso)}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+            <p
+              className={`mt-4 font-mono text-4xl font-extrabold tracking-wider ${
+                isFinished ? 'text-[var(--lg-coral-dark)]' : 'text-[var(--lg-petrol)]'
+              }`}
+            >
+              {formatStopwatch(remainingMs)}
+            </p>
 
-        <div className="flex flex-wrap items-center gap-2">
+            {(isRunning || isPaused) && (
+              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/80">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    progressPct <= 15
+                      ? 'bg-[var(--lg-coral)]'
+                      : isPaused
+                        ? 'bg-[var(--lg-gold)]'
+                        : 'bg-[var(--lg-sage)]'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            )}
+
+            <p className="mt-2 text-xs font-semibold text-[var(--lg-muted)]">
+              {isFinished
+                ? 'El tiempo contratado ha finalizado.'
+                : isRunning || isPaused
+                  ? `Restante: ${formatDurationHuman(remainingMs)}${
+                      estimatedEndTime ? ` · Fin aprox: ${estimatedEndTime}` : ''
+                    }`
+                  : 'Pulsa Inicio para cobrar horas y arrancar el cronómetro.'}
+            </p>
+          </div>
+
           {timer.status === 'idle' && (
-            <>
-              <button
-                type="button"
-                onClick={startOrResumeTimer}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
-              >
-                <Play className="h-3.5 w-3.5" />
-                Iniciar cronómetro
-              </button>
-              <button
-                type="button"
-                onClick={() => openChargeModal({ stopIfRunning: false })}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95"
-              >
-                <Banknote className="h-4 w-4" />
-                Cobrar billar
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={openStartOrExtendModal}
+              className="lg-btn-sage flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[16px] px-4 py-2.5 text-sm font-extrabold"
+            >
+              <Play className="h-4 w-4" />
+              Inicio
+            </button>
           )}
 
           {isRunning && (
-            <>
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={pauseTimer}
+                  className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-[16px] bg-[var(--lg-gold)] px-3 py-2 text-xs font-extrabold text-[var(--lg-ink)] hover:opacity-90"
+                >
+                  <Pause className="h-4 w-4" />
+                  Pausar
+                </button>
+                <button
+                  type="button"
+                  onClick={openStartOrExtendModal}
+                  className="lg-btn-sage inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-[16px] px-3 py-2 text-xs font-extrabold"
+                >
+                  <PlusCircle className="h-4 w-4" />
+                  + Horas
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={pauseTimer}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900 transition hover:bg-amber-200"
+                onClick={() => {
+                  resetTimer();
+                  setPanelModalOpen(false);
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[14px] border border-[var(--lg-border)] bg-[var(--lg-cream)] py-2 text-xs font-bold text-[var(--lg-ink)] hover:bg-[var(--lg-coral-soft)] hover:text-[var(--lg-coral-dark)]"
               >
-                <Pause className="h-3.5 w-3.5" />
-                Pausar
+                <RotateCcw className="h-4 w-4" />
+                Liberar mesa
               </button>
-              <button
-                type="button"
-                onClick={() => openChargeModal({ stopIfRunning: true })}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95"
-              >
-                <Banknote className="h-4 w-4" />
-                Detener y cobrar
-              </button>
-            </>
+            </div>
           )}
 
           {isPaused && (
-            <>
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={resumeTimer}
+                  className="lg-btn-sage inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-[16px] px-3 py-2 text-xs font-extrabold"
+                >
+                  <Play className="h-4 w-4" />
+                  Seguir
+                </button>
+                <button
+                  type="button"
+                  onClick={openStartOrExtendModal}
+                  className="lg-btn-petrol inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-[16px] px-3 py-2 text-xs font-extrabold"
+                >
+                  <PlusCircle className="h-4 w-4" />
+                  + Horas
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={startOrResumeTimer}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+                onClick={() => {
+                  resetTimer();
+                  setPanelModalOpen(false);
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[14px] border border-[var(--lg-border)] bg-[var(--lg-cream)] py-2 text-xs font-bold text-[var(--lg-ink)] hover:bg-[var(--lg-coral-soft)] hover:text-[var(--lg-coral-dark)]"
               >
-                <Play className="h-3.5 w-3.5" />
-                Reanudar
+                <RotateCcw className="h-4 w-4" />
+                Liberar mesa
+              </button>
+            </div>
+          )}
+
+          {isFinished && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={openStartOrExtendModal}
+                className="lg-btn-sage inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-[16px] px-3 py-2 text-xs font-extrabold"
+              >
+                <Play className="h-4 w-4" />
+                Nuevo inicio
               </button>
               <button
                 type="button"
-                onClick={() => openChargeModal({ stopIfRunning: false })}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95"
+                onClick={() => {
+                  resetTimer();
+                  setPanelModalOpen(false);
+                }}
+                className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-[16px] border border-[var(--lg-border)] bg-[var(--lg-cream)] px-3 py-2 text-xs font-bold text-[var(--lg-ink)] hover:bg-[var(--lg-coral-soft)]"
               >
-                <Banknote className="h-4 w-4" />
-                Cobrar
+                <RotateCcw className="h-4 w-4" />
+                Liberar
               </button>
-              <button
-                type="button"
-                onClick={resetTimer}
-                title="Reiniciar cronómetro"
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reiniciar
-              </button>
-            </>
+            </div>
           )}
         </div>
-      </div>
-      )}
+      </Modal>
 
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title="Cobrar renta de mesa de billar"
-        subtitle="Servicio por tiempo · Se suma a la venta y al cuadre sin afectar el inventario."
+        theme={theme}
+        title={isAddingExtraTime ? 'Agregar tiempo de billar y cobrar' : 'Iniciar y cobrar mesa de billar'}
+        subtitle="Indica las horas a jugar y el monto a cobrar. El cronómetro regresivo arrancará al confirmar."
       >
-        <form onSubmit={handleConfirmAdd} className="space-y-4">
-          {/* Bloque de cronómetro */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Tiempo registrado
-                </p>
-                <div className="mt-0.5 flex items-baseline gap-2">
-                  <span className="font-mono text-2xl font-extrabold text-slate-900">
-                    {formatStopwatch(elapsedMs)}
-                  </span>
-                  <span className="text-xs font-semibold text-slate-500">
-                    {formatDurationHuman(elapsedMs)}
-                  </span>
-                </div>
-                {timer.firstStartedAtIso && elapsedMs > 0 && (
-                  <p className="mt-0.5 text-[11px] text-slate-500">
-                    Inicio: {formatShortTime(timer.firstStartedAtIso)}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {isRunning ? (
-                  <button
-                    type="button"
-                    onClick={pauseTimer}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-100 px-2.5 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-200"
-                  >
-                    <Pause className="h-3.5 w-3.5" />
-                    Pausar
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={startOrResumeTimer}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    {elapsedMs > 0 ? 'Reanudar' : 'Iniciar'}
-                  </button>
-                )}
-                {elapsedMs > 0 && (
-                  <button
-                    type="button"
-                    onClick={resetTimer}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Cero
-                  </button>
-                )}
-              </div>
+        <form onSubmit={handleConfirmStartAndCharge} className="space-y-4">
+          {/* Selección de horas */}
+          <div>
+            <label
+              htmlFor="billiard-hours-input"
+              className="block text-xs font-bold text-slate-700"
+            >
+              Horas contratadas *
+            </label>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {QUICK_HOURS.map((qh) => (
+                <button
+                  key={qh.value}
+                  type="button"
+                  onClick={() => handleHoursChange(qh.value)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                    String(hoursInput) === qh.value
+                      ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50'
+                  }`}
+                >
+                  {qh.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative mt-2">
+              <input
+                id="billiard-hours-input"
+                type="number"
+                min="0.1"
+                max="24"
+                step="any"
+                required
+                value={hoursInput}
+                onChange={(e) => handleHoursChange(e.target.value)}
+                placeholder="Ej: 1, 1.5, 2"
+                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-4 pr-16 text-base font-extrabold text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+              />
+              <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                horas
+              </span>
             </div>
           </div>
 
-          {/* Monto directo */}
+          {/* Monto a cobrar */}
           <div>
-            <label
-              htmlFor="billiard-direct-amount"
-              className="block text-xs font-bold text-slate-700"
-            >
-              Monto a cobrar ({currencySymbol}) *
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="billiard-direct-amount"
+                className="block text-xs font-bold text-slate-700"
+              >
+                Monto a cobrar ({currencySymbol}) *
+              </label>
+              {rateLocked && (
+                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                  Tarifa fija: {formatMoney(hourlyRate, config)} / h
+                </span>
+              )}
+            </div>
             <div className="relative mt-1.5">
               <input
                 id="billiard-direct-amount"
                 type="number"
                 min="0.01"
                 step="0.01"
-                autoFocus
+                autoFocus={!rateLocked}
+                disabled={rateLocked}
+                readOnly={rateLocked}
                 required
-                value={amountInput}
+                value={rateLocked ? (hoursValid ? String(parsedAmount) : '') : amountInput}
                 onChange={(e) => {
+                  if (rateLocked) return;
                   setAmountInput(e.target.value);
                   if (error) setError('');
                 }}
                 placeholder="0.00"
-                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-4 pr-16 text-lg font-extrabold text-slate-900 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
+                className={`w-full rounded-xl border py-2.5 pl-4 pr-16 text-lg font-extrabold focus:outline-none ${
+                  rateLocked
+                    ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-700'
+                    : 'border-slate-300 bg-white text-slate-900 focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20'
+                }`}
               />
               <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
                 {currencySymbol}
               </span>
             </div>
 
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {QUICK_AMOUNTS.map((amt) => (
-                <button
-                  key={amt}
-                  type="button"
-                  onClick={() => {
-                    setAmountInput(String(amt));
-                    if (error) setError('');
-                  }}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700"
-                >
-                  {amt} {currencySymbol}
-                </button>
-              ))}
-            </div>
+            {rateLocked ? (
+              <p className="mt-1.5 text-[11px] font-medium text-slate-500">
+                {hoursValid
+                  ? `Cálculo automático: ${parsedHours} h × ${formatMoney(hourlyRate, config)} = ${formatMoney(parsedAmount, config)}`
+                  : 'Indica las horas contratadas para calcular el importe automáticamente.'}
+              </p>
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {QUICK_AMOUNTS.map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    onClick={() => {
+                      setAmountInput(String(amt));
+                      if (error) setError('');
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700"
+                  >
+                    {amt} {currencySymbol}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Nota opcional */}
+          {/* Dinero entregado */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="billiard-cash-received"
+                className="text-xs font-semibold text-slate-700"
+              >
+                Dinero entregado
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!amountValid}
+                  onClick={() => {
+                    if (!amountValid) return;
+                    setCashReceived(parsedAmount.toFixed(2));
+                    if (error) setError('');
+                  }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Exacto
+                </button>
+                <input
+                  id="billiard-cash-received"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={cashReceived}
+                  onChange={(e) => {
+                    setCashReceived(e.target.value);
+                    if (error) setError('');
+                  }}
+                  placeholder="0.00"
+                  className="w-28 rounded-lg border border-slate-200 px-2.5 py-1.5 text-right text-sm font-bold text-slate-900 focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-500">Cambio a devolver:</span>
+              <strong className="text-sm text-emerald-700">
+                {formatMoney(changeAmount, config)}
+              </strong>
+            </div>
+
+            {amountValid && !cashOk && (
+              <p
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                  cashReceived.trim() === ''
+                    ? 'bg-amber-50 text-amber-800'
+                    : 'bg-rose-50 text-rose-700'
+                }`}
+              >
+                {cashReceived.trim() === ''
+                  ? 'Selecciona o escribe el dinero entregado para activar la venta.'
+                  : `Faltan ${formatMoney(roundCurrency(parsedAmount - (parsedCashReceived || 0)), config)} para cubrir el total.`}
+              </p>
+            )}
+          </div>
+
+          {/* Nombre y apellido obligatorio */}
           <div>
             <label
               htmlFor="billiard-note-input"
-              className="block text-xs font-semibold text-slate-700"
+              className="block text-xs font-bold text-slate-700"
             >
-              Nota o referencia (opcional)
+              Nombre y apellido *
             </label>
             <input
               id="billiard-note-input"
               type="text"
+              required
               maxLength={80}
               value={noteInput}
-              onChange={(e) => setNoteInput(e.target.value)}
-              placeholder="Ej: Mesa 1, partida doble..."
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-violet-500 focus:outline-none"
+              onChange={(e) => {
+                setNoteInput(e.target.value);
+                if (error) setError('');
+              }}
+              placeholder="Ej: Carlos Pérez"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/15"
             />
           </div>
 
-          {elapsedMs > 0 && (
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 select-none">
-              <input
-                type="checkbox"
-                checked={resetAfterAdd}
-                onChange={(e) => setResetAfterAdd(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500"
-              />
-              Reiniciar el cronómetro a 00:00:00 al añadir a la cesta
-            </label>
-          )}
-
           {/* Vista previa */}
-          <div className="rounded-xl border border-violet-200/80 bg-violet-50/50 px-3.5 py-2.5 text-xs">
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3.5 py-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-slate-900">Renta Mesa de Billar</span>
-              <span className="text-sm font-extrabold text-violet-700">
+              <span className="font-bold text-slate-900">
+                Renta Mesa de Billar ·{' '}
+                {hoursValid ? formatHoursHuman(parsedHours) : '0 h'}
+              </span>
+              <span className="text-sm font-extrabold text-emerald-700">
                 {amountValid ? formatMoney(parsedAmount, config) : formatMoney(0, config)}
               </span>
             </div>
@@ -642,21 +1123,68 @@ export default function BilliardRentalPanel({
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
+              disabled={submitting}
               onClick={() => setModalOpen(false)}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              disabled={!amountValid}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45"
+              disabled={submitting || !amountValid || !hoursValid || !cashOk || !customerNameValid}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45 ${
+                isSage ? 'min-h-[44px] rounded-[14px] lg-btn-sage' : 'rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600'
+              }`}
             >
-              <ShoppingCart className="h-3.5 w-3.5" />
-              Añadir a la cesta
+              <Banknote className="h-3.5 w-3.5" />
+              {submitting
+                ? 'Registrando venta...'
+                : isAddingExtraTime
+                  ? 'Cobrar y sumar horas'
+                  : 'Cobrar e iniciar'}
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal de ticket confirmado */}
+      <Modal
+        open={Boolean(saleResult)}
+        onClose={() => setSaleResult(null)}
+        theme={theme}
+        title={saleResult ? `Ticket ${saleResult.sale.numeroTicket} registrado` : ''}
+        subtitle={
+          saleResult
+            ? `Cobro sumado al turno actual: ${formatMoney(saleResult.sale.total, config)}`
+            : ''
+        }
+      >
+        {saleResult && (
+          <div className="space-y-5 text-center">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+              <CheckCircle2 className="h-8 w-8" />
+            </div>
+
+            <div className="flex flex-wrap justify-center gap-3">
+              <a
+                href={saleResult.pdfUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md"
+              >
+                <FileText className="h-4 w-4" />
+                Ver / Imprimir PDF
+              </a>
+              <button
+                type="button"
+                onClick={() => setSaleResult(null)}
+                className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-emerald-700"
+              >
+                Listo
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </>
   );

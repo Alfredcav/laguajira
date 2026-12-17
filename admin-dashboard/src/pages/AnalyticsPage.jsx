@@ -26,7 +26,13 @@ export default function AnalyticsPage({ period, onPeriodChange, sales, products,
       prev.ingresos = roundCurrency(prev.ingresos + sub);
       prodStats.set(item.producto, prev);
 
-      const cat = (item.id && prodCategoryById.get(item.id)) || 'Sin categoría';
+      const cat =
+        (item.id && prodCategoryById.get(item.id)) ||
+        (item.itemType === 'service'
+          ? 'Billar / Servicios'
+          : item.itemType === 'elaborated'
+            ? 'Elaboración'
+            : 'Sin categoría');
       catRevenue.set(cat, roundCurrency((catRevenue.get(cat) || 0) + sub));
     }
   }
